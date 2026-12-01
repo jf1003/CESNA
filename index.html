@@ -5229,8 +5229,9 @@
       const box = document.getElementById('plLeft');
       const cs = plViewCourses();
       if (plViewMode === 'teacher' && !plTeacherSel) { box.innerHTML = '<p class="text-slate-500 p-2">Choisissez un enseignant.</p>'; return; }
-      if (!cs.length) { box.innerHTML = '<p class="text-slate-500 p-2">Aucune UE dans cette sélection.</p>'; return; }
+      if (!cs.length) { box.innerHTML = (plViewMode === 'teacher' ? plUePickerHtml() : '') + '<p class="text-slate-500 p-2">' + (plViewMode === 'teacher' ? 'Aucune UE planifiée pour cet enseignant : choisissez-en une ci-dessus.' : 'Aucune UE dans cette sélection.') + '</p>'; if (plViewMode === 'teacher') plUeRefresh(); return; }
       let totP = 0, totT = 0;
+      const pickBox = plViewMode === 'teacher' ? plUePickerHtml() : '';
       const rows = cs.map(c => {
         const planned = plPlannedOf(c.id), target = plTarget(c);
         totP += planned; totT += target;
@@ -5240,7 +5241,7 @@
           <div onclick="plPickFocus('${c.id}')" class="px-2 py-1.5 flex items-start gap-2 cursor-pointer" style="border-left:5px solid ${courseColor(c.id)}">
             <div class="flex-1 min-w-0"><div class="font-bold text-slate-800 leading-tight">${escapeHtml(c.codeUE || '')} ${escapeHtml(c.titre || c.intituleUE || '')}</div>
               <div class="text-[11px] text-slate-500 truncate">${escapeHtml(plViewMode === 'teacher' ? [c.section, c.bloc].filter(Boolean).join(' · ') : names)}</div>
-              <div class="text-[11px]">${plPeriodTag(planned, plTarget(c))}</div></div>
+              <div class="text-[11px]">${plPeriodTag(planned, plTarget(c))}${plViewMode === 'teacher' ? ` <span class="text-slate-500">· dont ${plShareOf(c.id, plTeacherSel)} p avec cet enseignant</span>` : ''}</div></div>
             <button onclick="event.stopPropagation(); plNewSlot('${c.id}')" class="px-2 py-1 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded font-semibold shrink-0">+ Planifier</button></div>
           ${slots.map(s => {
             const per = plPer(s), n = plOcc(s).length;
@@ -5249,9 +5250,46 @@
             return `<button onclick="plOpenSlot('${s.id}')" class="block w-full text-left px-2 py-1 border-t border-slate-100 hover:bg-slate-50 text-[11px]"><b>${escapeHtml(s.start)}-${escapeHtml(s.end)}</b> ${escapeHtml(when)} <span class="text-slate-500">· ${n} × ${per} p${r ? ' · ' + escapeHtml(roomShort(r)) : ' · local ?'}</span></button>`;
           }).join('')}</div>`;
       }).join('');
-      box.innerHTML = rows + `<div class="border-2 border-[#0a3a60] rounded px-2 py-1.5 bg-slate-50 font-bold">Total : ${plPeriodTag(totP, totT)}</div>
+      box.innerHTML = pickBox + rows + `<div class="border-2 border-[#0a3a60] rounded px-2 py-1.5 bg-slate-50 font-bold">Total : ${plPeriodTag(totP, totT)}</div>
         ${plFocusPanel()}
         <p class="mt-1 text-[11px] text-slate-500">Vert : toutes les périodes de l'UE sont planifiées. Ambre : il en manque. Rouge : trop de périodes.</p>`;
+      if (plViewMode === 'teacher') plUeRefresh();
+    }
+
+    // --- Planification par enseignant : choix d'une UE (recherche + liste) sous l'enseignant ---
+    let plUeSel = '', plUeQ = '';
+    function plShareOf(courseId, email) {
+      const e = plEm(email);
+      return plan.slots.filter(s => s.courseId === courseId && (s.teachers || []).some(x => plEm(x) === e)).reduce((n, s) => n + plOcc(s).length * plPer(s), 0);
+    }
+    function plUeLabel(c) { return `${c.bloc && c.bloc !== c.section ? c.bloc + ' · ' : ''}${c.codeUE || ''} ${c.titre || c.intituleUE || ''}`.trim(); }
+    function plUePickerHtml() {
+      if (!plTeacherSel) return '';
+      return `<div class="border-2 border-sky-400 rounded bg-sky-50 p-2 mb-2">
+        <div class="font-bold text-[#0a3a60] mb-1">UE à planifier pour ${escapeHtml(plTeacherName(plTeacherSel))}</div>
+        <input id="plUeQ" type="search" value="${escapeHtml(plUeQ)}" oninput="plUeQ=this.value; plUeRefresh()" placeholder="Rechercher une UE (code, titre, bloc…)" class="w-full border border-slate-300 rounded px-2 py-1 mb-1 bg-white">
+        <select id="plUeSel" onchange="plUeSel=this.value; plUeStats()" class="w-full bg-white border border-slate-300 rounded px-2 py-1.5 mb-1"></select>
+        <div id="plUeStats" class="text-[11px] mb-1"></div>
+        <button onclick="plNewSlot(plUeSel)" class="w-full px-2 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded font-bold">+ Planifier cette UE pour cet enseignant</button></div>`;
+    }
+    function plUeRefresh() {
+      const sel = document.getElementById('plUeSel'); if (!sel) return;
+      const q = locSearchNorm(plUeQ);
+      const list = courses.filter(c => !q || locSearchNorm([c.section, c.bloc, c.codeUE, c.titre, c.intituleUE, c.enseignant].join(' ')).includes(q))
+        .sort((a, b) => String(a.section || '').localeCompare(String(b.section || ''), 'fr') || String(a.bloc || '').localeCompare(String(b.bloc || ''), 'fr', {numeric: true}) || String(a.codeUE || '').localeCompare(String(b.codeUE || ''), 'fr', {numeric: true}));
+      if (!list.some(c => c.id === plUeSel)) plUeSel = (list[0] && list[0].id) || '';
+      sel.innerHTML = list.map(c => `<option value="${c.id}"${c.id === plUeSel ? ' selected' : ''}>${escapeHtml(plUeLabel(c))}</option>`).join('') || '<option value="">(aucune UE trouvée)</option>';
+      plUeStats();
+    }
+    function plUeStats() {
+      const box = document.getElementById('plUeStats'); if (!box) return;
+      const c = plCourse(plUeSel);
+      if (!c) { box.innerHTML = ''; return; }
+      const target = plTarget(c), planned = plPlannedOf(c.id), mine = plShareOf(c.id, plTeacherSel);
+      const others = Array.from(new Set(plan.slots.filter(s => s.courseId === c.id).flatMap(s => s.teachers || []).map(plEm))).filter(e => e !== plEm(plTeacherSel)).map(plTeacherName);
+      box.innerHTML = `<span style="display:inline-block;width:10px;height:10px;background:${courseColor(c.id)};border-radius:2px"></span>
+        Nbre de périodes total : <b>${target || '?'}</b> · planifiées (tous profs) : <b>${planned}</b>${target ? ` · <b>reste ${Math.max(0, target - planned)}</b>` : ''}<br>
+        Avec cet enseignant : <b>${mine}</b> p${others.length ? ` · aussi planifiée avec : ${escapeHtml(others.join(', '))}` : ''}`;
     }
     function plRenderGrid() {
       const box = document.getElementById('plGrid');
@@ -5490,7 +5528,7 @@
       return teachersList.filter(t => { const w = locSearchNorm(t.nom).split(/[^a-z0-9]+/).filter(Boolean); return w.length && w.every(x => words.has(x)); }).map(t => plEm(t.email));
     }
     function plFillForm(s, dateIso) {
-      const cs = plViewCourses().length ? plViewCourses() : courses;
+      const cs = plViewMode === 'teacher' ? courses : (plViewCourses().length ? plViewCourses() : courses);
       const list = cs.some(c => c.id === s.courseId) ? cs : cs.concat(plCourse(s.courseId) || []);
       document.getElementById('plsCourse').innerHTML = list.map(c => `<option value="${c.id}"${c.id === s.courseId ? ' selected' : ''}>${escapeHtml((c.bloc && c.bloc !== c.section ? c.bloc + ' · ' : '') + c.codeUE + ' ' + (c.titre || c.intituleUE || ''))}</option>`).join('');
       plRenderTeacherChecks(s.teachers || []);
@@ -5511,13 +5549,13 @@
     function plNewSlot(courseId, iso, mins, endMins) {
       if (YEAR_RO) { roBlock(); return; }
       const cs = plViewCourses();
-      const cid = courseId || plFocusCourse() || (cs[0] && cs[0].id) || '';
+      const cid = courseId || (plViewMode === 'teacher' ? plUeSel : '') || plFocusCourse() || (cs[0] && cs[0].id) || '';
       if (!cid) { alert("Aucune UE à planifier dans cette sélection."); return; }
       plEdit = {id: null, dateIso: null, exc: [], skip: null};
       document.getElementById('plsModeRow').classList.remove('hidden');
       const m0 = mins != null ? mins : 9 * 60, per = endMins != null ? endMins - m0 : 4 * PERIOD_MINUTES;
       const last = plan.slots.filter(s => s.courseId === cid && s.mode !== 'one').sort((a, b) => String(b.to).localeCompare(String(a.to)))[0];
-      const defT = plDefaultTeachers(cid); if (plViewMode === 'teacher' && plTeacherSel && !defT.includes(plEm(plTeacherSel))) defT.push(plEm(plTeacherSel));
+      const defT = (plViewMode === 'teacher' && plTeacherSel) ? [plEm(plTeacherSel)] : plDefaultTeachers(cid);
       const s = {courseId: cid, teachers: defT, mode: 'rec', dow: iso ? plDowOf(iso) || 1 : 1, from: iso || isoOf(plWeek), to: last ? last.to : '', start: plFmtT(m0), end: plFmtT(Math.min(m0 + per, 23 * 60 + 55)), roomId: '', exc: []};
       document.getElementById('plsTitle').textContent = 'Planifier un cours';
       document.getElementById('plsDelBtn').classList.add('hidden'); document.getElementById('plsSkipBtn').classList.add('hidden');
@@ -5594,6 +5632,7 @@
       const planned = plPlannedOf(s.courseId, others) + occ.length * per, target = c ? plTarget(c) : 0;
       g('plsInfo').innerHTML = `<b>${occ.length}</b> séance(s) × <b>${per}</b> période(s) = <b>${occ.length * per}</b> p pour cette planification.<br>
         UE : ${plPeriodTag(planned, target)} (total planifié / périodes de l'UE)`
+        + (one ? '' : `<br>ou <input id="plsN" type="number" min="1" max="60" value="${plNVal}" oninput="plNVal=this.value" class="w-14 border border-slate-300 rounded px-1 py-0.5"> séance(s) <button type="button" onclick="plFillN()" class="px-2 py-0.5 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded font-semibold">Placer ce nombre de séances</button>`)
         + (one || !c || !target ? '' : ` <button type="button" onclick="plFillTo()" class="ml-2 px-2 py-0.5 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded font-semibold">🎯 Calculer la date de fin pour atteindre ${target} p</button>`);
       const errs = plCheck(s, plOthers());
       const eb = g('plsErr'); eb.classList.toggle('hidden', !errs.length);
@@ -5606,6 +5645,14 @@
     function plAddExc() { const v = document.getElementById('plsExcIn').value; if (v && !plEdit.exc.includes(v)) { plEdit.exc.push(v); plRenderExc(); plSlotChanged(); } document.getElementById('plsExcIn').value = ''; }
     function plDelExc(d) { plEdit.exc = plEdit.exc.filter(x => x !== d); plRenderExc(); plSlotChanged(); }
     // date de fin = première date où le total des périodes de l'UE atteint la cible
+    let plNVal = 4;
+    function plFillN() {
+      const s = plReadSlot(); const n = parseInt(plNVal, 10);
+      if (!s.from || !n || n < 1) return;
+      const far = Object.assign({}, s, {to: isoOf(new Date(dateFromIso(s.from).getFullYear() + 2, 11, 31))});
+      const occ = plOcc(far);
+      if (occ.length) { document.getElementById('plsTo').value = occ[Math.min(n, occ.length) - 1]; plSlotChanged(); }
+    }
     function plFillTo() {
       const s = plReadSlot(), c = plCourse(s.courseId); if (!c || s.mode === 'one' || !s.from) return;
       const per = plPer(s), need = plTarget(c) - plPlannedOf(s.courseId, plOthers().filter(x => x.id !== s.id));
