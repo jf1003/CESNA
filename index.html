@@ -627,8 +627,12 @@
         <div id="plsOneBox" class="sm:col-span-2 hidden"><label class="font-semibold block mb-0.5">Date</label><input type="date" id="plsDate" onchange="plSlotChanged()" class="border border-slate-300 rounded px-2 py-1"></div>
         <div><label class="font-semibold block mb-0.5">De</label><input type="time" id="plsStart" step="300" onchange="plSlotChanged()" class="w-full border border-slate-300 rounded px-2 py-1"></div>
         <div><label class="font-semibold block mb-0.5">À</label><input type="time" id="plsEnd" step="300" onchange="plSlotChanged()" class="w-full border border-slate-300 rounded px-2 py-1"></div>
+        <div class="sm:col-span-2"><label class="font-semibold block mb-0.5">Nombre de périodes données par cet enseignant <span class="font-normal text-slate-500">(1 période = 50 min, calculé depuis l'heure de début)</span></label>
+          <select id="plsNP" onchange="plPeriodsPicked()" class="bg-white border border-slate-300 rounded px-2 py-1.5"></select></div>
         <div class="sm:col-span-2"><label class="font-semibold block mb-0.5">Local</label>
           <select id="plsRoom" onchange="plSlotChanged()" class="w-full bg-white border border-slate-300 rounded px-2 py-1.5"></select></div>
+        <div class="sm:col-span-2"><label class="font-semibold block mb-0.5">Remarque <span class="font-normal text-slate-500">(affichée dans l'horaire après le nom du prof)</span></label>
+          <textarea id="plsNote" rows="2" oninput="plSlotChanged()" class="w-full border border-slate-300 rounded px-2 py-1" placeholder="ex. 2 premières périodes seulement, examen, visite…"></textarea></div>
         <div id="plsExcBox" class="sm:col-span-2">
           <label class="font-semibold block mb-0.5">Dates sans cours (en plus des congés du calendrier académique)</label>
           <div class="flex gap-2 items-center"><input type="date" id="plsExcIn" class="border border-slate-300 rounded px-2 py-1"><button type="button" onclick="plAddExc()" class="px-2 py-1 bg-slate-200 hover:bg-slate-300 rounded font-semibold">Ajouter</button></div>
@@ -5324,8 +5328,9 @@
           return `<div onmousedown="plBlockDown(event,'${e.s.id}','${iso}',${e.st},${e.en},${PX})" onclick="event.stopPropagation()" title="${escapeHtml(bad ? '⚠ ' + e.bad.join('\n') : 'Cliquer pour modifier')}" class="absolute rounded text-white overflow-hidden px-1 py-0.5 shadow cursor-pointer ${bad ? 'outline outline-2 outline-red-600' : ''}" style="top:${(e.st - h0 * 60) / 60 * PX}px;height:${Math.max(22, (e.en - e.st) / 60 * PX - 2)}px;left:calc(${c.col / c.n * 100}% + 1px);width:calc(${100 / c.n}% - 2px);background:${courseColor(e.s.courseId)}">
             <div class="text-[10px] font-bold leading-tight">${escapeHtml(e.s.start)}-${escapeHtml(e.s.end)} ${escapeHtml(c0 ? c0.codeUE : '?')}</div>
             <div class="text-[9px] leading-tight truncate">${escapeHtml(c0 ? (c0.titre || c0.intituleUE || '') : '')}</div>
-            <div class="text-[9px] leading-tight truncate">${escapeHtml((e.s.teachers || []).map(t => plTeacherName(t).split(' ')[0]).join(', '))}</div>
+            <div class="text-[9px] leading-tight truncate">${escapeHtml((e.s.teachers || []).map(plTeacherName).join(', '))}</div>
             <div class="text-[9px] leading-tight font-semibold">${r ? '📍 ' + escapeHtml(roomShort(r)) : 'local ?'}</div>
+            ${e.s.note ? `<div class="text-[9px] leading-tight italic" title="${escapeHtml(e.s.note)}">📝 ${escapeHtml(e.s.note)}</div>` : ''}
             <div onmousedown="plResizeDown(event,'${e.s.id}','${iso}',${e.st},${e.en},${PX})" class="absolute left-0 right-0 bottom-0 h-1.5 cursor-ns-resize bg-white/30 hover:bg-white/60"></div></div>`;
         }).join('');
         return `<div class="flex-1 min-w-[120px] border-l border-slate-300"><div class="text-center text-[11px] font-bold py-1 ${iso === todayIso ? 'bg-amber-400 text-slate-900' : 'bg-[#0a3a60] text-white'}">${PL_DAYS[plDowOf(iso) - 1]} ${fmtDM(d)}</div>
@@ -5486,7 +5491,7 @@
           const bands = PL_BANDS.map((b, bi) => {
             const chips = list.filter(e => plBand(e.st) === bi).map(e => {
               const c0 = plCourse(e.s.courseId), r = locaux.find(x => x.id === e.s.roomId);
-              return `<div onclick="event.stopPropagation();plOpenSlot('${e.s.id}','${iso}')" title="${escapeHtml((c0 ? c0.codeUE + ' ' + (c0.titre || c0.intituleUE || '') : '') + '\n' + e.s.start + '-' + e.s.end + '\n' + (e.s.teachers || []).map(plTeacherName).join(', ') + (r ? '\n' + roomShort(r) : '\nlocal ?') + (e.bad.length ? '\n⚠ ' + e.bad.join('\n⚠ ') : ''))}" class="mt-0.5 px-1 rounded text-white text-[10px] leading-4 truncate cursor-pointer ${e.bad.length ? 'outline outline-2 outline-red-600' : ''}" style="background:${courseColor(e.s.courseId)}">${escapeHtml(e.s.start)}-${escapeHtml(e.s.end)} <b>${escapeHtml(c0 ? c0.codeUE : '?')}</b>${r ? ' · ' + escapeHtml(r.numero) : ''}</div>`;
+              return `<div onclick="event.stopPropagation();plOpenSlot('${e.s.id}','${iso}')" title="${escapeHtml((c0 ? c0.codeUE + ' ' + (c0.titre || c0.intituleUE || '') : '') + '\n' + e.s.start + '-' + e.s.end + '\n' + (e.s.teachers || []).map(plTeacherName).join(', ') + (r ? '\n' + roomShort(r) : '\nlocal ?') + (e.s.note ? '\n📝 ' + e.s.note : '') + (e.bad.length ? '\n⚠ ' + e.bad.join('\n⚠ ') : ''))}" class="mt-0.5 px-1 rounded text-white text-[10px] leading-4 truncate cursor-pointer ${e.bad.length ? 'outline outline-2 outline-red-600' : ''}" style="background:${courseColor(e.s.courseId)}">${escapeHtml(e.s.start)}-${escapeHtml(e.s.end)} <b>${escapeHtml(c0 ? c0.codeUE : '?')}</b>${(e.s.teachers || []).length ? ' - ' + escapeHtml((e.s.teachers || []).map(plTeacherName).join(', ')) : ''}${e.s.note ? ' - ' + escapeHtml(e.s.note) : ''}${r ? ' · ' + escapeHtml(r.numero) : ''}</div>`;
             }).join('');
             const blkT = closed ? [] : plBlockedBy(iso, bi === 0 ? 'm' : 'a'), blk = blkT.length > 0;
             const busy = (!closed && plViewMode !== 'teacher') ? plBusyOn(iso).filter(x => plBand(timeToMin(x.s.start)) === bi) : [];
@@ -5538,8 +5543,23 @@
       document.getElementById('plsDate').value = s.date || '';
       document.getElementById('plsStart').value = s.start || '09:00'; document.getElementById('plsEnd').value = s.end || '12:20';
       document.getElementById('plsRoom').innerHTML = '<option value="">— aucun local —</option>' + sortedLocaux().map(r => `<option value="${r.id}"${r.id === s.roomId ? ' selected' : ''}>${escapeHtml(roomLong(r))}</option>`).join('');
+      document.getElementById('plsNote').value = s.note || '';
+      plSyncPeriods();
       plEdit.exc = (s.exc || []).slice();
       plRenderExc();
+    }
+    function plSyncPeriods() {
+      const sel = document.getElementById('plsNP'); if (!sel) return;
+      if (!sel.options.length) sel.innerHTML = '<option value="">—</option>' + Array.from({length: 12}, (_, i) => `<option value="${i + 1}">${i + 1} période${i ? 's' : ''} (${(i + 1) * PERIOD_MINUTES} min)</option>`).join('');
+      const a = timeToMin(document.getElementById('plsStart').value), b = timeToMin(document.getElementById('plsEnd').value);
+      const n = a !== null && b !== null && b > a ? Math.floor((b - a) / PERIOD_MINUTES) : 0;
+      sel.value = n >= 1 && n <= 12 ? String(n) : '';
+    }
+    function plPeriodsPicked() {
+      const n = parseInt(document.getElementById('plsNP').value, 10), a = timeToMin(document.getElementById('plsStart').value);
+      if (!n || a === null) return;
+      document.getElementById('plsEnd').value = plFmtT(Math.min(a + n * PERIOD_MINUTES, 23 * 60 + 55));
+      plSlotChanged();
     }
     function plRenderTeacherChecks(sel) {
       const set = new Set((sel || []).map(plEm));
@@ -5618,12 +5638,13 @@
       return {id: plEdit && plEdit.id || ('p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
         courseId: g('plsCourse').value, teachers: Array.from(g('plsTeachers').querySelectorAll('input:checked')).map(i => i.value),
         mode, dow: parseInt(g('plsDow').value, 10) || 1, from: g('plsFrom').value, to: g('plsTo').value, date: g('plsDate').value,
-        start: g('plsStart').value, end: g('plsEnd').value, roomId: g('plsRoom').value, exc: (plEdit && plEdit.exc || []).slice()};
+        start: g('plsStart').value, end: g('plsEnd').value, roomId: g('plsRoom').value, note: (g('plsNote').value || '').trim(), exc: (plEdit && plEdit.exc || []).slice()};
     }
     function plSlotChanged(courseChanged) {
       if (!plEdit) return;
       const g = id => document.getElementById(id);
       if (courseChanged) plRenderTeacherChecks(plDefaultTeachers(g('plsCourse').value));
+      plSyncPeriods();
       const s = plReadSlot();
       const one = s.mode === 'one';
       g('plsRecBox').classList.toggle('hidden', one); g('plsOneBox').classList.toggle('hidden', !one); g('plsExcBox').classList.toggle('hidden', one);
