@@ -548,6 +548,7 @@
             <input type="date" id="plGoto" onchange="plGoto(this.value)" class="border border-slate-300 rounded px-2 py-1 bg-white" title="Aller à une date">
             <span id="plWeekLbl" class="font-bold text-[#0a3a60] text-sm"></span>
             <button onclick="plYearMenu()" class="ml-auto px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white rounded font-bold shadow" title="Document annuel à remettre à l'enseignant : une couleur par UE, la référence en dessous">📄 Horaire annuel (PDF)</button>
+            <button onclick="plStudentMenu()" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white rounded font-bold shadow" title="Horaire annuel d'un bachelier / bloc pour les étudiants : tous les cours du bloc">🎓 Horaire étudiants (PDF)</button>
             <button onclick="plGenerate()" class="ml-2 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold shadow" title="Crée dans chaque UE les séances prévues au planning (sans toucher à ce qui existe déjà)">⚙ Générer les séances dans les UE</button>
           </div>
           <div class="flex flex-col lg:flex-row gap-3">
@@ -1466,6 +1467,10 @@
               <label class="block text-slate-600 font-semibold mb-0.5 text-[11px]">Bloc</label>
               <input type="text" id="cmBloc" list="cmBlocList" class="w-full bg-white border border-slate-300 rounded px-2 py-1 outline-none focus:border-blue-600">
               <datalist id="cmBlocList"></datalist>
+            </div>
+            <div class="sm:col-span-2 md:col-span-3">
+              <label class="block text-slate-600 font-semibold mb-0.5 text-[11px]">Cette UE est aussi donnée à (cochez les autres blocs / formations concernés)</label>
+              <div id="cmAutres" class="border border-slate-300 rounded bg-white px-2 py-1 max-h-28 overflow-auto text-[11px] grid grid-cols-2 gap-x-3"></div>
             </div>
             <div>
               <label class="block text-slate-600 font-semibold mb-0.5 text-[11px]">Chargé de cours / Prof.</label>
@@ -2851,7 +2856,7 @@
         tr.innerHTML = `
           <td class="px-2 py-1 font-mono text-[11px]">${escapeHtml(c.codeUE)}</td>
           <td class="px-2 py-1 font-semibold">${escapeHtml(c.titre || c.intituleUE)}</td>
-          <td class="px-2 py-1 text-slate-600">${escapeHtml(c.bloc)}</td>
+          <td class="px-2 py-1 text-slate-600">${escapeHtml(c.bloc)}${(c.autres || []).length ? ` <span class="text-sky-700" title="Aussi donnée à : ${escapeHtml(c.autres.map(a => [a.section, a.bloc].filter(Boolean).join(' · ')).join(' + '))}">+${c.autres.length}</span>` : ''}</td>
           <td class="px-2 py-1">${c.nbAA ? escapeHtml(String(c.nbAA)) : '<span class="text-amber-600 font-semibold">à renseigner</span>'}</td>
           <td class="px-2 py-1 admin-only">${c.localLabel ? escapeHtml(c.localLabel) : '<span class="text-slate-300">–</span>'}</td>
           <td class="px-2 py-1">${escapeHtml(fmtIsoToFr(c.dateDebut)) || '<span class="text-slate-300">–</span>'}</td>
@@ -2875,6 +2880,7 @@
       };
       fill('cmSectionList', courses.map(c => c.section));
       fill('cmBlocList', courses.map(c => c.bloc));
+      renderCmAutres(Array.from(document.querySelectorAll('#cmAutres .cmAutre:checked')).map(x => { const i = x.value.indexOf('|'); return {section: x.value.slice(0, i), bloc: x.value.slice(i + 1)}; }));
     }
 
     const COURSE_FORM_FIELDS = {
@@ -2883,10 +2889,24 @@
       cmDateDebut: 'dateDebut', cmDate110: 'date110', cmDate510: 'date510', cmDateFin: 'dateFin'
     };
 
+    function renderCmAutres(selected) {
+      const box = document.getElementById('cmAutres'); if (!box) return;
+      const sel = new Set((selected || []).map(a => grpKey(a.section, a.bloc)));
+      const all = new Map();
+      courses.forEach(c => courseGroupsOf(c).forEach(g => { if (g.section) all.set(g.key, g); }));
+      sel.forEach(k => { if (!all.has(k)) { const [section, bloc] = k.split('|'); all.set(k, {section, bloc, key: k}); } });
+      const list = Array.from(all.values()).sort((a, b) => (a.section + a.bloc).localeCompare(b.section + b.bloc, 'fr', {numeric: true}));
+      box.innerHTML = list.map(g => `<label class="flex items-center gap-1"><input type="checkbox" class="cmAutre" value="${escapeHtml(g.key)}"${sel.has(g.key) ? ' checked' : ''}> ${escapeHtml([g.section, g.bloc].filter(Boolean).join(' · '))}</label>`).join('') || '<span class="text-slate-400">Aucun autre bloc encore.</span>';
+    }
+    function readCmAutres(section, bloc) {
+      const own = grpKey(section, bloc);
+      return Array.from(document.querySelectorAll('#cmAutres .cmAutre:checked')).map(x => x.value).filter(k => k !== own).map(k => { const i = k.indexOf('|'); return {section: k.slice(0, i), bloc: k.slice(i + 1)}; });
+    }
     function resetCourseForm() {
       document.getElementById('cmEditId').value = '';
       Object.keys(COURSE_FORM_FIELDS).forEach(id => { document.getElementById(id).value = ''; });
       document.getElementById('courseFormTitle').textContent = 'Nouveau cours';
+      renderCmAutres([]);
     }
 
     function editCourse(id) {
@@ -2897,6 +2917,7 @@
         const key = COURSE_FORM_FIELDS[fid];
         document.getElementById(fid).value = (key === 'titre' ? (c.titre || c.intituleUE) : c[key]) || '';
       });
+      renderCmAutres(c.autres || []);
       document.getElementById('courseFormTitle').textContent = `Modifier : ${c.codeUE}`;
       document.getElementById('cmTitre').focus();
     }
@@ -2927,10 +2948,11 @@
       if (!roomIdKept && prev && prev.localId && !locaux.length) roomIdKept = prev.localId; // liste des locaux non chargée
       const id = editId || ('c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5));
       const section = v('cmSection') || 'Autres';
-      upsertCourse({
+      upsertCourse(Object.assign({}, prev || {}, {
         id,
         section,
         bloc: v('cmBloc') || section,
+        autres: readCmAutres(section, v('cmBloc') || section),
         codeUE,
         intituleUE: titre,
         titre,
@@ -2945,7 +2967,7 @@
         date110: v('cmDate110'),
         date510: v('cmDate510'),
         dateFin: v('cmDateFin')
-      });
+      }));
       resetCourseForm();
     }
 
@@ -3400,8 +3422,9 @@
       sessions.forEach((sess) => {
         const thDate = document.createElement('th');
         thDate.className = "w-14 min-w-[56px] max-w-[56px] py-1 px-0.5 text-center font-bold border border-slate-400 text-white cursor-pointer hover:bg-blue-900 transition";
-        thDate.innerText = sess.date;
+        thDate.innerText = sess.date + (sess.note ? ' 📝' : '');
         thDate.title = `Séance ${sess.date} (${sess.start} - ${sess.end}) - Cliquez pour marquer 'P' pour tous`;
+        if (sess.note) thDate.title += `\nRemarque : ${sess.note}`;
         if (sess.teachers && sess.teachers.length) thDate.title += `\nEnseignant de la séance : ${sess.teachers.map(t => { try { return plTeacherName(t); } catch (e) { return t; } }).join(', ')}`;
         thDate.onclick = () => fillEntireSession(sess.id, 'P');
         if (!canPointSession(sess)) thDate.className += ' opacity-60';
@@ -5017,7 +5040,17 @@
     const plEm = e => String(e || '').trim().toLowerCase();
     function plTeacherName(email) { const t = teachersList.find(x => plEm(x.email) === plEm(email)); return t ? teacherLabel(t) : email; }
     function plCourse(id) { return courses.find(c => c.id === id); }
-    function plGroup(c) { return c && (c.section || c.bloc) ? (c.section || '') + '|' + (c.bloc || '') : ''; }
+    // Groupes d'étudiants d'une UE : son bloc + les blocs / formations où elle est « aussi donnée » (c.autres = [{section, bloc}])
+    function grpKey(sec, bloc) { sec = sec || ''; bloc = bloc || ''; return sec + '|' + (bloc && bloc !== sec ? bloc : ''); }
+    function courseGroupsOf(c) {
+      if (!c) return [];
+      const out = [], seen = new Set();
+      const add = (sec, bloc) => { const k = grpKey(sec, bloc); if (!sec && !bloc) return; if (seen.has(k)) return; seen.add(k); out.push({section: sec || '', bloc: bloc && bloc !== sec ? bloc : '', key: k}); };
+      add(c.section, c.bloc);
+      (c.autres || []).forEach(a => add(a.section, a.bloc));
+      return out;
+    }
+    function plGroup(c) { return c && (c.section || c.bloc) ? grpKey(c.section, c.bloc) : ''; }
     function plTarget(c) { return parseInt(String(c.periodes || ''), 10) || 0; }
     function plPer(s) { return sessionPeriods({start: s.start, end: s.end}) || 0; }
     function plDowOf(iso) { const d = dateFromIso(iso); return d ? ((d.getDay() + 6) % 7) + 1 : 0; }
@@ -5106,7 +5139,7 @@
       if (errs.length) return errs;
       const occ = plOcc(slot);
       if (!occ.length) return ["Aucune date de cours dans cette période (congés du calendrier académique ou dates exclues) : vérifiez les dates."];
-      const oset = new Set(occ), grp = plGroup(c), tset = slot.teachers || [];
+      const oset = new Set(occ), grp = plGroup(c), grpKeys = courseGroupsOf(c).map(g => g.key), tset = slot.teachers || [];
       const seen = new Set();
       const add = (kind, o, dates, extra) => {
         const key = kind + o.id; if (seen.has(key)) return; seen.add(key);
@@ -5118,13 +5151,14 @@
         const os = timeToMin(o.start), oe = timeToMin(o.end);
         if (os === null || oe === null || !(os < e0 && s0 < oe)) continue;
         const oc = plCourse(o.courseId);
-        const sameGrp = !!grp && plGroup(oc) === grp;
+        const sharedG = courseGroupsOf(oc).filter(g => grpKeys.includes(g.key));
+        const sameGrp = sharedG.length > 0;
         const sharedT = (o.teachers || []).filter(t => tset.some(x => plEm(x) === plEm(t)));
         const sameRoom = !!slot.roomId && o.roomId === slot.roomId;
         if (!sameGrp && !sharedT.length && !sameRoom) continue;
         const dates = plOcc(o).filter(d => oset.has(d));
         if (!dates.length) continue;
-        if (sameGrp) add('g', o, dates, `Même bloc (${c.section}${c.bloc && c.bloc !== c.section ? ' · ' + c.bloc : ''}) : les étudiants ont déjà cours avec`);
+        if (sameGrp) add('g', o, dates, `Même bloc (${sharedG.map(g => [g.section, g.bloc].filter(Boolean).join(' · ')).join(' / ')}) : les étudiants ont déjà cours avec`);
         if (sharedT.length) add('t', o, dates, `${sharedT.map(plTeacherName).join(', ')} a déjà cours :`);
         if (sameRoom) { const r = locaux.find(x => x.id === slot.roomId); add('r', o, dates, `Local ${r ? roomShort(r) : ''} déjà occupé par`); }
       }
@@ -5171,8 +5205,8 @@
       });
       if (tab === 'plan') plRender(); else plRenderDispo();
     }
-    function plSections() { return Array.from(new Set(courses.map(c => c.section || '').filter(Boolean))).sort((a, b) => a.localeCompare(b, 'fr')); }
-    function plBlocsOf(sec) { return Array.from(new Set(courses.filter(c => c.section === sec && c.bloc && c.bloc !== c.section).map(c => c.bloc))).sort((a, b) => a.localeCompare(b, 'fr', {numeric: true})); }
+    function plSections() { return Array.from(new Set(courses.flatMap(c => courseGroupsOf(c).map(g => g.section)).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'fr')); }
+    function plBlocsOf(sec) { return Array.from(new Set(courses.flatMap(c => courseGroupsOf(c)).filter(g => g.section === sec && g.bloc).map(g => g.bloc))).sort((a, b) => a.localeCompare(b, 'fr', {numeric: true})); }
     function plOnSection() { plSection = document.getElementById('plSection').value; plBloc = ''; plRender(); }
     function plPickBloc(b) { plBloc = b; plRender(); }
     function plOnView() { plViewMode = document.getElementById('plView').value; plRender(); }
@@ -5199,7 +5233,7 @@
         plan.slots.forEach(s => { if ((s.teachers || []).some(x => plEm(x) === plEm(t.email))) ids.add(s.courseId); });
         return courses.filter(c => ids.has(c.id));
       }
-      return courses.filter(c => c.section === plSection && (!plBloc || c.bloc === plBloc))
+      return courses.filter(c => courseGroupsOf(c).some(g => g.section === plSection && (!plBloc || g.bloc === plBloc)))
         .sort((a, b) => String(a.bloc || '').localeCompare(String(b.bloc || ''), 'fr', {numeric: true}) || String(a.codeUE || '').localeCompare(String(b.codeUE || ''), 'fr', {numeric: true}));
     }
     function plViewSlots() {
@@ -5244,7 +5278,7 @@
         return `<div class="border rounded mb-2 bg-white ${plViewMode !== 'teacher' && c.id === plFocusCourse() ? 'border-sky-500 ring-2 ring-sky-300' : 'border-slate-300'}">
           <div onclick="plPickFocus('${c.id}')" class="px-2 py-1.5 flex items-start gap-2 cursor-pointer" style="border-left:5px solid ${courseColor(c.id)}">
             <div class="flex-1 min-w-0"><div class="font-bold text-slate-800 leading-tight">${escapeHtml(c.codeUE || '')} ${escapeHtml(c.titre || c.intituleUE || '')}</div>
-              <div class="text-[11px] text-slate-500 truncate">${escapeHtml(plViewMode === 'teacher' ? [c.section, c.bloc].filter(Boolean).join(' · ') : names)}</div>
+              <div class="text-[11px] text-slate-500 truncate">${escapeHtml(plViewMode === 'teacher' ? courseGroupsOf(c).map(g => [g.section, g.bloc].filter(Boolean).join(' · ')).join(' + ') : names)}</div>${plViewMode !== 'teacher' && (c.autres || []).length ? `<div class="text-[10px] text-sky-700 truncate">Commun avec : ${escapeHtml(courseGroupsOf(c).filter(g => !(g.section === plSection && (!plBloc || g.bloc === plBloc))).map(g => [g.section, g.bloc].filter(Boolean).join(' · ')).join(' + '))}</div>` : ''}
               <div class="text-[11px]">${plPeriodTag(planned, plTarget(c))}${plViewMode === 'teacher' ? ` <span class="text-slate-500">· dont ${plShareOf(c.id, plTeacherSel)} p avec cet enseignant</span>` : ''}</div></div>
             <button onclick="event.stopPropagation(); plNewSlot('${c.id}')" class="px-2 py-1 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded font-semibold shrink-0">+ Planifier</button></div>
           ${slots.map(s => {
@@ -5719,9 +5753,9 @@
       const byKey = {};
       plan.slots.filter(s => s.courseId === c.id).forEach(s => plOcc(s).forEach(iso => {
         const k = iso + '|' + s.start + '|' + s.end;
-        if (seen.has(k)) { (s.teachers || []).forEach(t => { if (!byKey[k].teachers.includes(plEm(t))) byKey[k].teachers.push(plEm(t)); }); return; }
+        if (seen.has(k)) { (s.teachers || []).forEach(t => { if (!byKey[k].teachers.includes(plEm(t))) byKey[k].teachers.push(plEm(t)); }); if (s.note && !byKey[k].note.split(' / ').includes(s.note)) byKey[k].note = byKey[k].note ? byKey[k].note + ' / ' + s.note : s.note; return; }
         seen.add(k);
-        byKey[k] = {iso, start: s.start, end: s.end, roomId: s.roomId || '', teachers: (s.teachers || []).map(plEm)};   // enseignant(s) de la séance : sert à imputer les pointages manquants
+        byKey[k] = {iso, start: s.start, end: s.end, roomId: s.roomId || '', teachers: (s.teachers || []).map(plEm), note: s.note || ''};   // enseignant(s) de la séance : sert à imputer les pointages manquants
         out.push(byKey[k]);
       }));
       return out.sort((a, b) => (a.iso + a.start).localeCompare(b.iso + b.start));
@@ -5730,53 +5764,88 @@
     function plSortPayloadSessions(p) {
       p.sessions.sort((a, b) => { const x = plSessKey(p, a), y = plSessKey(p, b); return (x || '~').localeCompare(y || '~'); });
     }
+    // Synchronise les séances d'une UE avec le planning. dry = true : ne modifie rien, renvoie seulement ce qui serait fait.
+    // Les séances créées par le planning portent plan:true ; seules celles-là peuvent être mises à jour / retirées (et jamais si un pointage y est encodé).
+    function plSyncSessions(p, want, c, dry, noDel) {
+      const out = {add: [], upd: [], del: [], keep: []};
+      const wk = {}; want.forEach(w => { wk[`${w.iso}|${w.start}|${w.end}`] = w; });
+      const sameT = (a, b) => (a || []).map(plEm).sort().join() === (b || []).map(plEm).sort().join();
+      const roomOf = x => { const o = (c.localSessions || {})[x.id]; return o ? o.id : (c.localId || ''); };
+      const att = p.attendanceData || {};
+      p.sessions = p.sessions || [];
+      const have = new Set();
+      p.sessions.slice().forEach(x => {
+        const k = plSessKey(p, x), w = k && wk[k];
+        if (k) have.add(k);
+        if (w) {
+          let ch = false;
+          if (x.plan) {
+            if (w.teachers.length && !sameT(x.teachers, w.teachers)) { ch = true; if (!dry) x.teachers = w.teachers.slice(); }
+            if ((x.note || '') !== (w.note || '')) { ch = true; if (!dry) { if (w.note) x.note = w.note; else delete x.note; } }
+            if (w.roomId && roomOf(x) !== w.roomId) ch = true;
+          } else {
+            if (!(x.teachers && x.teachers.length) && w.teachers.length) { ch = true; if (!dry) x.teachers = w.teachers.slice(); }
+            if (!x.note && w.note) { ch = true; if (!dry) x.note = w.note; }
+          }
+          if (ch) out.upd.push({s: x, roomId: w.roomId});
+        } else if (x.plan) {
+          const used = Object.keys(att).some(a => a.endsWith('_' + x.id) && att[a] && att[a].status && att[a].status !== '?');
+          (used ? out.keep : out.del).push(x);
+        }
+      });
+      const ts = Date.now();
+      want.filter(w => !have.has(`${w.iso}|${w.start}|${w.end}`)).forEach((w, i) => {
+        const x = {id: `sess_${ts}_p${i}`, date: normalizeSessionDate(frOfIso(w.iso)), start: w.start, end: w.end, plan: true};
+        if (w.teachers && w.teachers.length) x.teachers = w.teachers.slice();
+        if (w.note) x.note = w.note;
+        out.add.push({s: x, roomId: w.roomId});
+        if (!dry) p.sessions.push(x);
+      });
+      if (!dry && !noDel) {
+        out.del.forEach(x => {
+          const i = p.sessions.indexOf(x); if (i >= 0) p.sessions.splice(i, 1);
+          Object.keys(att).forEach(a => { if (a.endsWith('_' + x.id)) delete att[a]; });
+        });
+      }
+      if (!dry) plSortPayloadSessions(p);
+      return out;
+    }
     async function plGenerate() {
       if (YEAR_RO) { roBlock(); return; }
       const cs = plViewCourses().filter(c => plan.slots.some(s => s.courseId === c.id));
       if (!cs.length) { alert("Aucune UE planifiée dans la sélection affichée (bachelier / bloc / enseignant)."); return; }
       plSay('Analyse des séances existantes…');
-      const items = []; let total = 0, tagTotal = 0;
+      const items = []; let total = 0, tagTotal = 0, delTotal = 0;
       try {
         for (const c of cs) {
           const want = plWanted(c);
           const p = await payloadOfCourse(c.id);
-          const have = new Set(((p && p.sessions) || []).map(s => plSessKey(p, s)).filter(Boolean));
-          const add = want.filter(w => !have.has(`${w.iso}|${w.start}|${w.end}`));
-          const wk = {}; want.forEach(w => { wk[`${w.iso}|${w.start}|${w.end}`] = w; });
-          const tag = ((p && p.sessions) || []).filter(s => !(s.teachers && s.teachers.length) && (wk[plSessKey(p, s)] || {teachers: []}).teachers.length).length;
-          items.push({c, want, add, tag, dup: want.length - add.length}); total += add.length; tagTotal += tag;
+          const r = plSyncSessions(p || {sessions: []}, want, c, true);
+          items.push({c, want, add: r.add, upd: r.upd, del: r.del, keep: r.keep, tag: r.upd.length, dup: want.length - r.add.length}); total += r.add.length; tagTotal += r.upd.length; delTotal += r.del.length;
         }
       } catch (e) { plSay(''); alert("Analyse impossible : " + ((e && e.message) || e)); return; }
       plSay('');
-      const lines = items.map(i => `• ${i.c.codeUE} ${i.c.titre || i.c.intituleUE || ''} : ${i.add.length} séance(s) à créer` + (i.dup ? ` (${i.dup} déjà présente(s), ignorée(s))` : '') + (i.tag ? ` · ${i.tag} séance(s) existante(s) rattachée(s) à leur enseignant` : ''));
-      const warn = YEAR === (YEAR_CFG && YEAR_CFG.active) ? `\n\n⚠ ${YEAR} est l'année EN COURS : les séances seront ajoutées aux registres que les enseignants utilisent. Rien n'est supprimé ni modifié, mais vérifiez bien.` : `\n\nAnnée ${YEAR}.`;
-      if (!total && !tagTotal) { alert("Rien à créer : toutes les séances du planning existent déjà dans les UE.\n\n" + lines.join('\n')); return; }
-      plChoice(`Générer ${total} séance(s) · ${YEAR}`, lines.join('\n') + warn + "\n\nLes séances existantes, les pointages, les étudiants et les points ne sont pas touchés. Les locaux du planning sont associés aux séances.", [
-        {label: total ? `✅ Créer ${total} séance(s) dans ${items.filter(i => i.add.length).length} UE` : `✅ Rattacher ${tagTotal} séance(s) à leur enseignant`, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white', fn: () => plGenRun(items)}]);
+      const lines = items.map(i => `• ${i.c.codeUE} ${i.c.titre || i.c.intituleUE || ''} : ${i.add.length} séance(s) à créer` + (i.dup ? ` (${i.dup} déjà présente(s))` : '') + (i.upd.length ? ` · ${i.upd.length} à mettre à jour (enseignant, remarque, local)` : '') + (i.del.length ? ` · ${i.del.length} séance(s) du planning supprimée(s) ou déplacée(s) et SANS pointage : à retirer` : '') + (i.keep.length ? ` · ⚠ ${i.keep.length} séance(s) qui n'est plus au planning mais contient des pointages : conservée(s), à vérifier` : ''));
+      const warn = YEAR === (YEAR_CFG && YEAR_CFG.active) ? `\n\n⚠ ${YEAR} est l'année EN COURS : les séances seront ajoutées aux registres que les enseignants utilisent. Aucun pointage n'est jamais supprimé, mais vérifiez bien.` : `\n\nAnnée ${YEAR}.`;
+      if (!total && !tagTotal && !delTotal) { alert("Rien à faire : toutes les séances du planning sont déjà à jour dans les UE.\n\n" + lines.join('\n')); return; }
+      plChoice(`Synchroniser le planning · ${YEAR}`, lines.join('\n') + warn + "\n\nLes séances sont créées ou mises à jour d'après le planning (enseignant, remarque, local). Seules les séances créées par le planning peuvent être modifiées ou retirées, et jamais si un pointage y est encodé. Les étudiants et les points ne sont pas touchés.", [
+        {label: `✅ Appliquer (${total} à créer, ${tagTotal} à mettre à jour${delTotal ? `, ${delTotal} à retirer` : ''})`, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white', fn: () => plGenRun(items)}].concat(delTotal ? [
+        {label: `Appliquer sans retirer les ${delTotal} séance(s) obsolète(s)`, cls: 'bg-slate-200 hover:bg-slate-300 text-slate-800', fn: () => plGenRun(items, true)}] : []));
     }
-    async function plGenRun(items) {
-      if (YEAR === (YEAR_CFG && YEAR_CFG.active) && !confirm(`Dernière vérification : ajouter ces séances à l'année EN COURS ${YEAR} ?`)) return;
-      let made = 0; const errors = [];
+    async function plGenRun(items, noDel) {
+      if (YEAR === (YEAR_CFG && YEAR_CFG.active) && !confirm(`Dernière vérification : synchroniser ces séances dans l'année EN COURS ${YEAR} ?`)) return;
+      let made = 0, madeUpd = 0, madeDel = 0; const errors = [];
       for (const it of items) {
-        if (!it.add.length && !it.tag) continue;
+        if (!it.add.length && !it.tag && !(it.del.length && !noDel)) continue;
         const c = it.c; plSay('Création : ' + c.codeUE + '…');
         try {
-          const ts = Date.now(), added = [];
+          let added = [], updated = [], removed = [];
           const addTo = p => {
-            added.length = 0;
-            // séances déjà présentes : on leur note seulement l'enseignant prévu au planning (aucun pointage n'est touché)
-            const wk = {}; it.want.forEach(w => { wk[`${w.iso}|${w.start}|${w.end}`] = w; });
-            (p.sessions || []).forEach(s => { if (s.teachers && s.teachers.length) return; const w = wk[plSessKey(p, s)]; if (w && w.teachers.length) s.teachers = w.teachers.slice(); });
-            const have = new Set((p.sessions || []).map(s => plSessKey(p, s)).filter(Boolean));
-            it.want.filter(w => !have.has(`${w.iso}|${w.start}|${w.end}`)).forEach((w, i) => {
-              const s = {id: `sess_${ts}_p${i}`, date: normalizeSessionDate(frOfIso(w.iso)), start: w.start, end: w.end};
-              if (w.teachers && w.teachers.length) s.teachers = w.teachers.slice();
-              p.sessions.push(s); added.push({s, roomId: w.roomId});
-            });
-            plSortPayloadSessions(p);
+            const r = plSyncSessions(p, it.want, c, false, noDel);
+            added = r.add; updated = r.upd; removed = noDel ? [] : r.del;
           };
           if (c.id === currentCourseId) {
-            const p = {sessions, adminMetadata};
+            const p = {sessions, adminMetadata, attendanceData};
             addTo(p); sortSessions(); saveToStorage(); renderTable();
           } else {
             const base = () => registreForNewYear({courseTitle: c.titre || c.intituleUE || '', adminMetadata: {codeUE: c.codeUE, intituleUE: c.intituleUE || c.titre || '', section: c.section, teacher: c.enseignant, periods: c.periodes}}, YEAR);
@@ -5791,21 +5860,22 @@
             try { localStorage.setItem(storageKeyFor(c.id), JSON.stringify(final)); } catch (e) { /* ignoré */ }
           }
           // locaux : local par défaut de l'UE (s'il n'y en a pas) + exceptions par séance
-          const rooms = added.filter(a => a.roomId && locaux.some(r => r.id === a.roomId));
-          if (rooms.length) {
+          const rooms = added.concat(updated).filter(a => a.roomId && locaux.some(r => r.id === a.roomId));
+          if (rooms.length || removed.length) {
             const freq = {}; rooms.forEach(a => { freq[a.roomId] = (freq[a.roomId] || 0) + 1; });
-            const main = c.localId || Object.keys(freq).sort((x, y) => freq[y] - freq[x])[0];
+            const main = c.localId || Object.keys(freq).sort((x, y) => freq[y] - freq[x])[0] || '';
             const mr = locaux.find(r => r.id === main);
             const ls = Object.assign({}, c.localSessions || {});
-            rooms.forEach(a => { if (a.roomId !== main) { const r = locaux.find(x => x.id === a.roomId); ls[a.s.id] = {id: r.id, label: roomShort(r), num: r.numero}; } });
+            removed.forEach(x => { delete ls[x.id]; });
+            rooms.forEach(a => { if (a.roomId !== main) { const r = locaux.find(x => x.id === a.roomId); ls[a.s.id] = {id: r.id, label: roomShort(r), num: r.numero}; } else delete ls[a.s.id]; });
             upsertCourse(Object.assign({}, c, {localId: main, localLabel: mr ? roomShort(mr) : (c.localLabel || ''), localSessions: ls}));
           }
-          made += added.length;
+          made += added.length; madeUpd += updated.length; madeDel += removed.length;
         } catch (e) { errors.push(`${c.codeUE} : ${(e && e.code === 'permission-denied') ? 'refusé par Firestore' : ((e && e.message) || e)}`); }
       }
-      plSay(errors.length ? 'Terminé avec erreurs' : '✔ Séances créées');
+      plSay(errors.length ? 'Terminé avec erreurs' : '✔ Séances synchronisées');
       plRender();
-      alert(`${made} séance(s) créée(s) dans les UE.` + (errors.length ? `\n\nErreurs :\n• ${errors.join('\n• ')}` : '') + `\n\nElles apparaissent dans « Séances » de chaque UE (pointage), avec le local du planning.`);
+      alert(`${made} séance(s) créée(s), ${madeUpd} mise(s) à jour, ${madeDel} retirée(s) dans les UE.` + (errors.length ? `\n\nErreurs :\n• ${errors.join('\n• ')}` : '') + `\n\nElles apparaissent dans « Séances » de chaque UE (pointage), avec le local du planning.`);
     }
 
     // ----- disponibilités des enseignants (événements façon Outlook + aperçu semaine par semaine) -----
@@ -6015,6 +6085,42 @@
       });
       return {year: YEAR, email: e, name: t ? teacherLabel(t) : email, courses, occ, closed: plClosedForYear(), at: new Date().toISOString()};
     }
+    // Horaire annuel d'un groupe d'étudiants (section + bloc) : tous les cours du bloc, avec le nom des enseignants
+    function plGroups() {
+      const seen = {};
+      courses.forEach(c => {
+        if (!plan.slots.some(s => s.courseId === c.id)) return;
+        courseGroupsOf(c).forEach(g => { if (g.section) seen[g.key] = {section: g.section, bloc: g.bloc, name: [g.section, g.bloc].filter(Boolean).join(' - ')}; });
+      });
+      return Object.values(seen).sort((a, b) => a.name.localeCompare(b.name, 'fr', {numeric: true}));
+    }
+    function plGroupSnapshot(g) {
+      const gk = grpKey(g.section, g.bloc), ids = new Set(courses.filter(c => courseGroupsOf(c).some(x => x.key === gk)).map(c => c.id));
+      const mine = plan.slots.filter(s => ids.has(s.courseId));
+      const cs = Array.from(new Set(mine.map(s => s.courseId))).map(id => plCourse(id)).filter(Boolean)
+        .sort((a, b) => String(a.codeUE || '').localeCompare(String(b.codeUE || ''), 'fr', {numeric: true}));
+      const list = cs.map((c, i) => {
+        const times = {};
+        const sl = mine.filter(s => s.courseId === c.id);
+        sl.forEach(s => { (s.mode === 'one' ? [plDowOf(s.date)] : [s.dow]).forEach(dw => { times[`${dw}|${s.start}|${s.end}`] = [dw, s.start, s.end]; }); });
+        const profs = Array.from(new Set(sl.flatMap(s => s.teachers || []).map(plEm))).map(plTeacherName).join(', ');
+        return {id: c.id, n: i + 1, codeUE: c.codeUE || '', titre: c.titre || c.intituleUE || '', section: c.section || '', bloc: c.bloc || '', periodes: c.periodes || '', profs, times: Object.values(times)};
+      });
+      const occ = [];
+      mine.forEach(s => {
+        const s0 = timeToMin(s.start), e0 = timeToMin(s.end); if (s0 == null || e0 == null) return;
+        plOcc(s).forEach(iso => occ.push([iso, s.courseId, s0, e0]));
+      });
+      return {year: YEAR, email: '', name: g.name, courses: list, occ, closed: plClosedForYear(), at: new Date().toISOString()};
+    }
+    function plStudentMenu() {
+      const groups = plGroups();
+      if (!groups.length) { alert("Aucune UE planifiée : planifiez d'abord les cours (onglet Planning)."); return; }
+      const btns = groups.map(g => ({label: `🎓 ${g.name}`, cls: 'bg-emerald-600 hover:bg-emerald-700 text-white', fn: () => plShowYear([plGroupSnapshot(g)])}));
+      if (groups.length > 1) btns.push({label: `📄 Tous les blocs (${groups.length} pages)`, cls: 'bg-sky-600 hover:bg-sky-700 text-white', fn: () => plShowYear(groups.map(plGroupSnapshot))});
+      btns.push({label: 'Annuler'});
+      plChoice(`Horaire annuel des étudiants ${YEAR}`, "Document A4 paysage : tous les cours du bloc, une couleur et un numéro par UE, congés en rouge, légende avec l'enseignant et les heures. Choisissez le bachelier / bloc. Seules les UE déjà planifiées apparaissent.", btns);
+    }
     function plYearPage(snap) {
       const num = {}; snap.courses.forEach(c => { num[c.id] = c.n; });
       const byDate = {}; let last = null;
@@ -6058,8 +6164,8 @@
       }
       const legend = snap.courses.map(c => {
         const when = c.times.slice().sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1]))).map(([dw, s, e]) => `${NAMES[dw - 1] || '?'} (${plHM(timeToMin(s))}-${plHM(timeToMin(e))})`).join(' · ');
-        return `<table class="lgt"><tr><td class="lgn" style="background:${color(c.id)}">(${c.n})</td><td class="lgd"><b>${escapeHtml(c.codeUE)} ${escapeHtml(c.titre)}</b>${c.periodes ? ' (' + escapeHtml(String(c.periodes)) + ')' : ''}<br><span class="gr">${escapeHtml([c.section, c.bloc].filter(Boolean).join(' · '))}</span>${when ? ' — <b>' + escapeHtml(when) + '</b>' : ''}</td></tr></table>`;
-      }).join('') || '<p>Aucune UE planifiée pour cet enseignant.</p>';
+        return `<table class="lgt"><tr><td class="lgn" style="background:${color(c.id)}">(${c.n})</td><td class="lgd"><b>${escapeHtml(c.codeUE)} ${escapeHtml(c.titre)}</b>${c.periodes ? ' (' + escapeHtml(String(c.periodes)) + ')' : ''}<br><span class="gr">${escapeHtml(c.profs ? c.profs : [c.section, c.bloc].filter(Boolean).join(' · '))}</span>${when ? ' — <b>' + escapeHtml(when) + '</b>' : ''}</td></tr></table>`;
+      }).join('') || '<p>Aucune UE planifiée.</p>';
       return `<section><h1>Année scolaire ${escapeHtml(String(snap.year).replace('-', '/'))} - ${escapeHtml(snap.name)}</h1>${blocks}<div class="lgs">${legend}</div><p class="ft">AM : cours commençant avant 12h30 · PM : de 12h30 à 17h · SOIR : dès 17h (heure exacte entre parenthèses dans la légende). Rouge : congé / jour fermé. Horaire provisoire susceptible d'être modifié.</p></section>`;
     }
     function plYearDocument(snaps) {
