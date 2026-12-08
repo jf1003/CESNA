@@ -5455,8 +5455,8 @@
             <div onmousedown="plResizeDown(event,'${e.s.id}','${iso}',${e.st},${e.en},${PX})" class="absolute left-0 right-0 bottom-0 h-1.5 cursor-ns-resize bg-white/30 hover:bg-white/60"></div></div>`;
         }).join('');
         return `<div class="flex-1 min-w-[120px] border-l border-slate-300"><div class="text-center text-[11px] font-bold py-1 ${iso === todayIso ? 'bg-amber-400 text-slate-900' : 'bg-[#0a3a60] text-white'}">${PL_DAYS[plDowOf(iso) - 1]} ${fmtDM(d)}</div>
-          <div class="relative select-none ${closed ? 'bg-slate-200' : ''}" data-pliso="${iso}" data-plh0="${h0}" onmousedown="plColDown(event,'${iso}',${h0},${PX})" style="height:${H}px;cursor:cell;background-image:repeating-linear-gradient(to bottom,#e2e8f0 0,#e2e8f0 1px,transparent 1px,transparent ${PX}px)">
-            ${closed ? `<div class="absolute inset-x-0 top-1 text-center text-[10px] font-semibold text-slate-600 px-1">${escapeHtml(closed)}</div>` : ''}${(!closed && stg) ? `<div class="absolute inset-0 pointer-events-none flex items-start justify-center text-center text-[10px] font-bold text-violet-900 px-1 pt-1" style="background-image:repeating-linear-gradient(45deg,rgba(139,92,246,.30) 0,rgba(139,92,246,.30) 5px,rgba(237,233,254,.55) 5px,rgba(237,233,254,.55) 10px)" title="${escapeHtml(stg.label + ' — aucun cours possible')}">⛔ ${escapeHtml(stg.label)}</div>` : ''}${plBlockOverlay(iso, h0, h1, PX)}${blocks}</div></div>`;
+          <div class="relative select-none ${(closed && !stg) ? 'bg-slate-200' : ''}" data-pliso="${iso}" data-plh0="${h0}" onmousedown="plColDown(event,'${iso}',${h0},${PX})" style="height:${H}px;cursor:cell;background-image:repeating-linear-gradient(to bottom,#e2e8f0 0,#e2e8f0 1px,transparent 1px,transparent ${PX}px)">
+            ${(closed && !stg) ? `<div class="absolute inset-x-0 top-1 text-center text-[10px] font-semibold text-slate-600 px-1">${escapeHtml(closed)}</div>` : ''}${stg ? `<div class="absolute inset-0 pointer-events-none flex items-start justify-center text-center text-[10px] font-bold text-violet-900 px-1 pt-1" style="background-image:repeating-linear-gradient(45deg,rgba(139,92,246,.30) 0,rgba(139,92,246,.30) 5px,rgba(237,233,254,.55) 5px,rgba(237,233,254,.55) 10px)" title="${escapeHtml(stg.label + ' — aucun cours possible')}">⛔ ${escapeHtml(stg.label)}</div>` : ''}${plBlockOverlay(iso, h0, h1, PX)}${blocks}</div></div>`;
       }).join('');
       box.innerHTML = `<div class="border border-slate-300 rounded overflow-auto max-h-[70vh]"><div class="flex min-w-[860px]"><div class="w-12 shrink-0"><div class="py-1 text-[11px]">&nbsp;</div>${hours}</div>${cols}</div></div>
         <p class="mt-1 text-[11px] text-slate-500">Cliquez dans une colonne pour planifier un cours à cette heure, ou sur un cours pour le modifier. Gris : congé du calendrier académique. Contour rouge : séance qui ne respecte plus une règle.</p>`;
@@ -5678,7 +5678,7 @@
       for (let w = 0; w < 6 && cur <= last; w++) {
         let tds = '';
         for (let i = 0; i < 6; i++) {
-          const iso = isoOf(cur), inM = cur.getMonth() === m, closed = closedLabelOf(cur), stg = closed ? null : plStageHit(plViewKeys(), iso), list = (byDay[iso] || []).slice().sort((a, b) => a.st - b.st);
+          const iso = isoOf(cur), inM = cur.getMonth() === m, closed0 = closedLabelOf(cur), stg = plStageHit(plViewKeys(), iso), closed = stg ? null : closed0, list = (byDay[iso] || []).slice().sort((a, b) => a.st - b.st);
           const bands = PL_BANDS.map((b, bi) => {
             const chips = list.filter(e => plBand(e.st) === bi).map(e => {
               const c0 = plCourse(e.s.courseId), r = locaux.find(x => x.id === e.s.roomId);
@@ -6290,10 +6290,10 @@
       snap.courses.forEach(c => { snap.occ.filter(o => o[1] === c.id && o[4]).forEach(o => { const k = c.id + '|' + o[4]; if (!noteNo[k]) { noteNo[k] = ++nn; noteList[k] = {cid: c.id, text: o[4], dates: []}; } noteList[k].dates.push(o[0]); }); });
       snap.occ.forEach(([iso, cid, s0, e0, note]) => { (byDate[iso] = byDate[iso] || []).push({cid, s0, e0, note: note || '', key: cid + '|' + (note || '')}); if (!last || iso > last) last = iso; });
       const closedOf = d => {
-        const iso = isoOf(d), hit = (snap.closed || []).find(c => c.from && iso >= c.from && iso <= (c.to || c.from));
-        if (hit) return hit.label || 'Jour fermé';
-        const sg = (snap.stages || []).find(c => c.from && iso >= c.from && iso <= (c.to || c.from));
-        return sg ? '§' + sg.label : null;   // « § » : période de stage (violet)
+        const iso = isoOf(d), sg = (snap.stages || []).find(c => c.from && iso >= c.from && iso <= (c.to || c.from));
+        if (sg) return '§' + sg.label;   // « § » : période de stage (violet), prioritaire sur les congés : un stage peut avoir lieu pendant les vacances
+        const hit = (snap.closed || []).find(c => c.from && iso >= c.from && iso <= (c.to || c.from));
+        return hit ? (hit.label || 'Jour fermé') : null;
       };
       const y1 = parseInt(String(snap.year).slice(0, 4), 10) || new Date().getFullYear();
       const start = mondayOf(new Date(y1, 7, 24));
