@@ -6152,7 +6152,7 @@
       const occ = [];
       mine.forEach(s => {
         const s0 = timeToMin(s.start), e0 = timeToMin(s.end); if (s0 == null || e0 == null) return;
-        plOcc(s).forEach(iso => occ.push([iso, s.courseId, s0, e0]));
+        plOcc(s).forEach(iso => occ.push([iso, s.courseId, s0, e0, s.note || '']));
       });
       return {year: YEAR, email: e, name: t ? teacherLabel(t) : email, courses, occ, closed: plClosedForYear(), at: new Date().toISOString()};
     }
@@ -6180,7 +6180,7 @@
       const occ = [];
       mine.forEach(s => {
         const s0 = timeToMin(s.start), e0 = timeToMin(s.end); if (s0 == null || e0 == null) return;
-        plOcc(s).forEach(iso => occ.push([iso, s.courseId, s0, e0]));
+        plOcc(s).forEach(iso => occ.push([iso, s.courseId, s0, e0, s.note || '']));
       });
       return {year: YEAR, email: '', name: g.name, courses: list, occ, closed: plClosedForYear(), at: new Date().toISOString()};
     }
@@ -6195,7 +6195,11 @@
     function plYearPage(snap) {
       const num = {}; snap.courses.forEach(c => { num[c.id] = c.n; });
       const byDate = {}; let last = null;
-      snap.occ.forEach(([iso, cid, s0, e0]) => { (byDate[iso] = byDate[iso] || []).push({cid, s0, e0}); if (!last || iso > last) last = iso; });
+      // remarques : repères numérotés dans les cases, texte en légende (par UE, avec les dates concernées)
+      const noteNo = {}, noteList = {}; let nn = 0;
+      const sup = n => String(n).split('').map(ch => '⁰¹²³⁴⁵⁶⁷⁸⁹'[+ch]).join('');
+      snap.courses.forEach(c => { snap.occ.filter(o => o[1] === c.id && o[4]).forEach(o => { const k = c.id + '|' + o[4]; if (!noteNo[k]) { noteNo[k] = ++nn; noteList[k] = {cid: c.id, text: o[4], dates: []}; } noteList[k].dates.push(o[0]); }); });
+      snap.occ.forEach(([iso, cid, s0, e0, note]) => { (byDate[iso] = byDate[iso] || []).push({cid, s0, e0, note: note || '', key: cid + '|' + (note || '')}); if (!last || iso > last) last = iso; });
       const closedOf = d => { const iso = isoOf(d), hit = (snap.closed || []).find(c => c.from && iso >= c.from && iso <= (c.to || c.from)); return hit ? (hit.label || 'Jour fermé') : null; };
       const y1 = parseInt(String(snap.year).slice(0, 4), 10) || new Date().getFullYear();
       const start = mondayOf(new Date(y1, 7, 24));
@@ -6206,7 +6210,7 @@
       const cell = (iso, bi) => {   // UE occupant cette plage ce jour-là (la séance occupe toutes les plages qu'elle recouvre d'au moins 20 min)
         const [, b0, b1] = PL_YBANDS[bi];
         const hit = (byDate[iso] || []).find(o => Math.min(o.e0, b1) - Math.max(o.s0, b0) >= 20);
-        return hit ? hit.cid : null;
+        return hit ? hit.key : null;   // « UE|remarque » : une remarque différente coupe la fusion des semaines
       };
       let blocks = '';
       const hasSat = snap.occ.some(o => { const d = dateFromIso(o[0]); return d && d.getDay() === 6; });   // samedi : seulement si l'enseignant y a cours
@@ -6222,11 +6226,12 @@
           let tds = '';
           for (let i = 0; i < days.length;) {
             if (closed[i]) { if (bi === 0 && bars[i]) tds += `<td class="cl" rowspan="${PL_YBANDS.length}" colspan="${bars[i].len}"><div class="v">${escapeHtml(bars[i].label)}</div></td>`; i += bars[i] ? bars[i].len : 1; continue; }
-            const cid = cell(isoOf(days[i]), bi);
-            if (!cid) { tds += '<td></td>'; i++; continue; }   // case vide : une case par semaine, quadrillage visible comme dans Excel
+            const ck = cell(isoOf(days[i]), bi);
+            if (!ck) { tds += '<td></td>'; i++; continue; }
+            const cid = ck.split('|')[0], mark = noteNo[ck] ? '<span class="mk">' + sup(noteNo[ck]) + '</span>' : '';   // case vide : une case par semaine, quadrillage visible comme dans Excel
             let j = i;
-            while (j + 1 < days.length && !closed[j + 1] && cell(isoOf(days[j + 1]), bi) === cid) j++;
-            tds += `<td class="uc" colspan="${j - i + 1}" style="background:${color(cid)}">(${num[cid]})</td>`;
+            while (j + 1 < days.length && !closed[j + 1] && cell(isoOf(days[j + 1]), bi) === ck) j++;
+            tds += `<td class="uc" colspan="${j - i + 1}" style="background:${color(cid)}">(${num[cid]})${mark}</td>`;
             i = j + 1;
           }
           rows += `<tr>${bi === 0 ? `<td class="dn" rowspan="${PL_YBANDS.length}"><div class="v">${FULL[di]}</div></td>` : ''}<td class="bn">${PL_YBANDS[bi][0]}</td>${tds}</tr>`;
@@ -6235,7 +6240,7 @@
       }
       const legend = snap.courses.map(c => {
         const when = c.times.slice().sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1]))).map(([dw, s, e]) => `${NAMES[dw - 1] || '?'} (${plHM(timeToMin(s))}-${plHM(timeToMin(e))})`).join(' · ');
-        return `<table class="lgt"><tr><td class="lgn" style="background:${color(c.id)}">(${c.n})</td><td class="lgd"><b>${escapeHtml(c.codeUE)} ${escapeHtml(c.titre)}</b>${c.periodes ? ' (' + escapeHtml(String(c.periodes)) + ')' : ''}<br><span class="gr">${escapeHtml(c.profs ? c.profs : [c.section, c.bloc].filter(Boolean).join(' · '))}</span>${when ? ' — <b>' + escapeHtml(when) + '</b>' : ''}</td></tr></table>`;
+        return `<table class="lgt"><tr><td class="lgn" style="background:${color(c.id)}">(${c.n})</td><td class="lgd"><b>${escapeHtml(c.codeUE)} ${escapeHtml(c.titre)}</b>${c.periodes ? ' (' + escapeHtml(String(c.periodes)) + ')' : ''}<br><span class="gr">${escapeHtml(c.profs ? c.profs : [c.section, c.bloc].filter(Boolean).join(' · '))}</span>${when ? ' — <b>' + escapeHtml(when) + '</b>' : ''}${Object.keys(noteList).filter(k => noteList[k].cid === c.id).map(k => { const nl = noteList[k], ds = Array.from(new Set(nl.dates)).sort(); const dtxt = ds.length > 6 ? `${ds.length} séances du ${dm(dateFromIso(ds[0]))} au ${dm(dateFromIso(ds[ds.length - 1]))}` : ds.map(d => dm(dateFromIso(d))).join(', '); const quand = ds.length === 1 ? 'le ' + dtxt : (ds.length > 6 ? dtxt : 'les ' + dtxt); return `<br><span class="nt">– <b>${sup(noteNo[k])}</b> <b>${escapeHtml(nl.text)}</b> ${escapeHtml(quand)}</span>`; }).join('')}</td></tr></table>`;
       }).join('') || '<p>Aucune UE planifiée.</p>';
       return `<section><h1>Année scolaire ${escapeHtml(String(snap.year).replace('-', '/'))} - ${escapeHtml(snap.name)}</h1>${blocks}<div class="lgs">${legend}</div><p class="ft">AM : cours commençant avant 12h30 · PM : de 12h30 à 17h · SOIR : dès 17h (heure exacte entre parenthèses dans la légende). Rouge : congé / jour fermé. Horaire provisoire susceptible d'être modifié.</p></section>`;
     }
@@ -6245,7 +6250,7 @@
         table{width:100%;table-layout:fixed;border-collapse:collapse;margin-bottom:.6mm}td,th{border:.25mm solid #000;padding:0;overflow:hidden}
         th.dt{background:#000;color:#fff;font-size:4.8pt;font-weight:normal;height:2.8mm;text-align:center}th.dc{background:#b22222}
         td{height:9mm;font-size:7pt;line-height:1}td.dn{background:#000;color:#fff;font-size:8pt;text-align:center;font-weight:bold;letter-spacing:.3mm}td.bn{background:#999;font-size:6.5pt;font-weight:bold;text-align:center}
-        td.uc{text-align:left;padding-left:.4mm;font-weight:bold;white-space:nowrap}td.cl{background:#b22222;color:#fff;text-align:center;font-size:6pt;font-weight:bold}
+        td.uc{text-align:left;padding-left:.4mm;font-weight:bold;white-space:nowrap}td.uc .mk{font-size:11pt;line-height:0;font-weight:bold;color:#7c2d12}.nt{color:#7c2d12}td.cl{background:#b22222;color:#fff;text-align:center;font-size:6pt;font-weight:bold}
         .v{writing-mode:vertical-rl;transform:rotate(180deg);margin:auto;white-space:nowrap}
         .lgs{column-count:2;column-gap:5mm;margin-top:2mm;font-size:7.5pt}.lgt{break-inside:avoid;margin:0 0 1mm;table-layout:auto}.lgt td{height:auto;font-size:7.5pt;line-height:1.25;padding:.6mm 1.2mm}.lgn{width:11mm;text-align:center;font-weight:bold;vertical-align:middle}.lgd{vertical-align:middle}.gr{color:#444}
         .ft{font-size:6pt;color:#555;margin:1.5mm 0 0}.bar{padding:6px;background:#e2e8f0;font-size:13px}.bar button{padding:6px 14px;font-weight:bold;cursor:pointer}@media print{.bar{display:none}}`;
@@ -7958,7 +7963,7 @@
           const st = toMin(s.start, 480);
           out.push({courseId: c.id, code: c.codeUE || '', title: c.titre || c.intituleUE || '', date: new Date(dd.year, dd.month - 1, dd.day),
             start: st, end: Math.max(st + 30, toMin(s.end, st + 60)), startTxt: s.start || '', endTxt: s.end || '',
-            room: r ? roomShort(r) : '', roomNum: r ? String(r.numero) : '', exc: !!(exc && exc.id), periods: sessionPeriods(s) || 0});
+            room: r ? roomShort(r) : '', roomNum: r ? String(r.numero) : '', exc: !!(exc && exc.id), periods: sessionPeriods(s) || 0, note: s.note || ''});
         });
       });
       return out.sort((a, b) => a.date - b.date || a.start - b.start);
@@ -8070,7 +8075,7 @@
         ents.filter(e => e.courseId === c.id).forEach(e => { const dw = e.date.getDay(); if (dw >= 1 && dw <= 6) times[`${dw}|${e.startTxt}|${e.endTxt}`] = [dw, e.startTxt, e.endTxt]; });
         return {id: c.id, n: i + 1, codeUE: c.codeUE || '', titre: c.titre || c.intituleUE || '', section: c.section || '', bloc: c.bloc || '', periodes: c.periodes || '', times: Object.values(times)};
       });
-      const occ = ents.map(e => [isoOf(e.date), e.courseId, e.start, e.end]);
+      const occ = ents.map(e => [isoOf(e.date), e.courseId, e.start, e.end, e.note || '']);
       return {year: YEAR, email: String(t.email || '').toLowerCase(), name: teacherLabel(t), courses, occ, closed: plClosedForYear(), at: new Date().toISOString()};
     }
     function lhRenderYear(box, t, ucs, ents) {
@@ -8106,7 +8111,7 @@
       const MONTHS_L = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
       const WD = ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim'];
       const todayKey = dateKey(new Date());
-      const tip = e => `${e.code} ${e.title}\n${fmtDM(e.date)} ${e.startTxt}-${e.endTxt}${e.periods ? ' (' + e.periods + ' p)' : ''}${e.room ? '\n' + e.room : '\nLocal non défini'}`;
+      const tip = e => `${e.code} ${e.title}\n${fmtDM(e.date)} ${e.startTxt}-${e.endTxt}${e.periods ? ' (' + e.periods + ' p)' : ''}${e.room ? '\n' + e.room : '\nLocal non défini'}${e.note ? '\n📝 ' + e.note : ''}`;
       let label, grid, nShown;
       if (lhMode === 'month') {
         const y = lhAnchor.getFullYear(), m = lhAnchor.getMonth();
@@ -8123,7 +8128,7 @@
             const k = dateKey(cur), list = byDay[k] || [], inM = cur.getMonth() === m;
             tds += `<td onclick="lhGoDay('${k}')" class="align-top border border-slate-200 p-1 cursor-pointer min-w-[110px] h-24 ${inM ? (k === todayKey ? 'bg-amber-50' : 'bg-white') : 'bg-slate-100 text-slate-400'}">
               <div class="text-[10px] font-bold ${k === todayKey ? 'text-amber-700' : ''}">${cur.getDate()}</div>` +
-              list.slice(0, 3).map(e => `<div title="${escapeHtml(tip(e))}" class="mt-0.5 px-1 rounded text-[9px] leading-4 text-white truncate" style="background:${courseColor(e.courseId)}">${escapeHtml(e.startTxt)} ${escapeHtml(e.code)}${e.roomNum ? ' · ' + escapeHtml(e.roomNum) : ''}</div>`).join('') +
+              list.slice(0, 3).map(e => `<div title="${escapeHtml(tip(e))}" class="mt-0.5 px-1 rounded text-[9px] leading-4 text-white truncate" style="background:${courseColor(e.courseId)}">${escapeHtml(e.startTxt)} ${escapeHtml(e.code)}${e.roomNum ? ' · ' + escapeHtml(e.roomNum) : ''}</div>${e.note ? `<div class="text-[9px] leading-tight italic text-orange-900 truncate" title="${escapeHtml(e.note)}">– ${escapeHtml(e.note)}</div>` : ''}`).join('') +
               (list.length > 3 ? `<div class="text-[9px] text-slate-500">+ ${list.length - 3} autre(s)</div>` : '') + '</td>';
             cur.setDate(cur.getDate() + 1);
           }
@@ -8161,7 +8166,7 @@
             return `<div title="${escapeHtml(tip(e) + (bad ? '\n⚠ Chevauchement avec une autre séance' : ''))}" class="absolute rounded text-white overflow-hidden px-1 py-0.5 shadow ${bad ? 'outline outline-2 outline-red-600' : ''}" style="top:${(e.start - h0 * 60) / 60 * PX}px;height:${Math.max(22, (e.end - e.start) / 60 * PX - 2)}px;left:calc(${c.col / c.n * 100}% + 1px);width:calc(${100 / c.n}% - 2px);background:${courseColor(e.courseId)}">
               <div class="text-[10px] font-bold leading-tight">${escapeHtml(e.startTxt)}-${escapeHtml(e.endTxt)} ${escapeHtml(e.code)}</div>
               <div class="text-[9px] leading-tight truncate">${escapeHtml(e.title)}</div>
-              <div class="text-[9px] leading-tight font-semibold ${e.exc ? 'text-yellow-200' : ''}">${e.room ? '📍 ' + escapeHtml(e.room) : 'local ?'}</div></div>`;
+              <div class="text-[9px] leading-tight font-semibold ${e.exc ? 'text-yellow-200' : ''}">${e.room ? '📍 ' + escapeHtml(e.room) : 'local ?'}</div>${e.note ? `<div class="text-[9px] leading-tight italic">– ${escapeHtml(e.note)}</div>` : ''}</div>`;
           }).join('');
           return `<div class="flex-1 min-w-[120px] border-l border-slate-300"><div class="text-center text-[11px] font-bold py-1 ${k === todayKey ? 'bg-amber-400 text-slate-900' : 'bg-[#0a3a60] text-white'}">${WD[(d.getDay() + 6) % 7]} ${fmtDM(d)}</div>
             <div class="relative" style="height:${H}px;background-image:repeating-linear-gradient(to bottom,#e2e8f0 0,#e2e8f0 1px,transparent 1px,transparent ${PX}px)">${blocks}</div></div>`;
@@ -8170,7 +8175,10 @@
       }
       const legend = ucs.map(c => {
         const n = ents.filter(e => e.courseId === c.id).length;
-        return `<span class="inline-flex items-center gap-1 mr-3"><span class="inline-block w-3 h-3 rounded" style="background:${courseColor(c.id)}"></span><strong>${escapeHtml(c.codeUE || '')}</strong> ${escapeHtml(c.titre || c.intituleUE || '')} <span class="text-slate-500">(${n} séance${n > 1 ? 's' : ''})</span></span>`;
+        const nt = {};
+        ents.filter(e => e.courseId === c.id && e.note).forEach(e => { (nt[e.note] = nt[e.note] || []).push(e.date); });
+        const noteLines = Object.keys(nt).map(txt => { const ds = nt[txt].slice().sort((a, b) => a - b); const dtxt = ds.length > 6 ? `${ds.length} séances du ${fmtDM(ds[0])} au ${fmtDM(ds[ds.length - 1])}` : (ds.length === 1 ? 'le ' : 'les ') + ds.map(fmtDM).join(', '); return `<div class="ml-5 text-orange-900">– <strong>${escapeHtml(txt)}</strong> ${escapeHtml(dtxt)}</div>`; }).join('');
+        return `<div class="mr-3"><span class="inline-flex items-center gap-1"><span class="inline-block w-3 h-3 rounded" style="background:${courseColor(c.id)}"></span><strong>${escapeHtml(c.codeUE || '')}</strong> ${escapeHtml(c.titre || c.intituleUE || '')} <span class="text-slate-500">(${n} séance${n > 1 ? 's' : ''})</span></span>${noteLines}</div>`;
       }).join('');
       const sansSeance = ucs.filter(c => !ents.some(e => e.courseId === c.id));
       box.innerHTML = `<div class="flex flex-wrap items-center gap-2 mb-2">
