@@ -600,6 +600,7 @@
         <span id="plSaveState" class="text-[11px] text-slate-300"></span>
         <button id="plTab_plan" onclick="plShowTab('plan')" class="px-3 py-1 rounded text-xs font-bold">Planning</button>
         <button id="plTab_dispo" onclick="plShowTab('dispo')" class="px-3 py-1 rounded text-xs font-bold">Disponibilités des enseignants</button>
+        <button id="plTab_stage" onclick="plShowTab('stage')" class="px-3 py-1 rounded text-xs font-bold">⛔ Périodes de stage</button>
         <button onclick="closePlanModal()" class="text-slate-300 hover:text-white font-bold ml-2">✕</button>
       </div>
       <div class="p-3 overflow-auto text-xs text-slate-700">
@@ -627,6 +628,7 @@
             <div id="plGrid" class="flex-1 min-w-0"></div>
           </div>
         </div>
+        <div id="plPane_stage" class="hidden"><div id="plStageBody"></div></div>
         <div id="plPane_dispo" class="hidden">
           <div class="grid md:grid-cols-3 gap-4">
             <div>
@@ -929,6 +931,7 @@
           <div class="col-span-2 sm:col-span-1"><label class="block font-semibold mb-0.5">Libellé</label><input type="text" id="calLabel" placeholder="Vacances de Noël" class="w-full p-1.5 border border-slate-300 rounded"></div>
           <button onclick="calAdd()" class="px-3 py-1.5 font-bold bg-[#0a3a60] text-white hover:bg-blue-900 rounded col-span-2 sm:col-span-1">Ajouter</button>
         </div>
+        <button onclick="calOpenStages()" class="px-3 py-1 text-xs font-bold bg-violet-50 text-violet-800 border border-violet-300 hover:bg-violet-100 rounded" title="Périodes où aucun cours ne peut être planifié pour certains blocs (stage)">⛔ Périodes de stage par bloc (blocage du planning)…</button>
         <div id="calList" class="border border-slate-200 rounded px-2 max-h-60 overflow-auto"></div>
         <div id="calStatus" class="text-xs"></div>
         <div class="flex justify-end gap-2">
@@ -5065,7 +5068,7 @@
     const PLAN_LS_KEY = "CESNA_PLANNING_V1" + YEAR_SUFFIX;
     const PL_DAYS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
     const PL_HALF = 12 * 60 + 30;   // avant 12:30 : matin ; après : après-midi
-    let plan = {dispos: {}, avail: {}, slots: []};
+    let plan = {dispos: {}, avail: {}, slots: [], stages: []};
     let planSaveTimer = null;
     let plFocusId = '', plSection = '', plBloc = '', plViewMode = 'bloc', plTeacherSel = '', plWeek = null, plTab = 'plan', plDispoSel = '';
     let plEdit = null;
@@ -5073,7 +5076,7 @@
     async function plLoad() {
       try {
         const raw = localStorage.getItem(PLAN_LS_KEY);
-        if (raw) { const p = JSON.parse(raw); plan = {dispos: (p && p.dispos) || {}, avail: (p && p.avail) || {}, slots: Array.isArray(p && p.slots) ? p.slots : []}; }
+        if (raw) { const p = JSON.parse(raw); plan = {dispos: (p && p.dispos) || {}, avail: (p && p.avail) || {}, slots: Array.isArray(p && p.slots) ? p.slots : [], stages: Array.isArray(p && p.stages) ? p.stages : []}; }
       } catch (e) { /* ignoré */ }
       if (db) {
         try {
@@ -5081,7 +5084,7 @@
           if (snap.exists) {
             const p = JSON.parse((snap.data() || {}).data || 'null');
             if (p) {
-              plan = {dispos: p.dispos || {}, avail: p.avail || {}, slots: Array.isArray(p.slots) ? p.slots : []};
+              plan = {dispos: p.dispos || {}, avail: p.avail || {}, slots: Array.isArray(p.slots) ? p.slots : [], stages: Array.isArray(p.stages) ? p.stages : []};
               try { localStorage.setItem(PLAN_LS_KEY, JSON.stringify(plan)); } catch (e) { /* ignoré */ }
             }
           }
@@ -5125,16 +5128,25 @@
     function plTarget(c) { return parseInt(String(c.periodes || ''), 10) || 0; }
     function plPer(s) { return sessionPeriods({start: s.start, end: s.end}) || 0; }
     function plDowOf(iso) { const d = dateFromIso(iso); return d ? ((d.getDay() + 6) % 7) + 1 : 0; }
-    function plOcc(s) {
+    // ----- périodes de stage bloquées : {id, label, from, to, groups:['Section|Bloc' ou 'Section|*' (tous les blocs)]} -----
+    function plStageMatch(st, keys) { return (st.groups || []).some(g => keys.some(k => g === k || (g.slice(-2) === '|*' && k.indexOf(g.slice(0, -1)) === 0))); }
+    function plStageHit(keys, iso) { return (plan.stages || []).find(st => st.from && iso >= st.from && iso <= (st.to || st.from) && plStageMatch(st, keys)) || null; }
+    function plStageHitCourse(c, iso) { return c ? plStageHit(courseGroupsOf(c).map(g => g.key), iso) : null; }
+    function plStageGroupLabel(k) { const i = k.indexOf('|'), sec = k.slice(0, i), bloc = k.slice(i + 1); return bloc === '*' ? sec + ' (tous les blocs)' : [sec, bloc].filter(Boolean).join(' · '); }
+    function plStageWhere(st) { return (st.groups || []).map(plStageGroupLabel).join(' ; '); }
+    function plViewKeys() { if (plViewMode === 'teacher' || !plSection) return []; return plBloc ? [grpKey(plSection, plBloc)] : [grpKey(plSection, '')].concat(plBlocsOf(plSection).map(b => grpKey(plSection, b))); }
+    function plOcc(s, noStage) {
       if (s.mode === 'one') { return s.date && dateFromIso(s.date) ? [s.date] : []; }
       const a = dateFromIso(s.from), b = dateFromIso(s.to), dow = +s.dow;
       if (!a || !b || !dow || b < a) return [];
       const exc = s.exc || [], out = [];
+      const gk = (plan.stages && plan.stages.length && !noStage) ? courseGroupsOf(plCourse(s.courseId)).map(g => g.key) : null;
       const d = new Date(a.getFullYear(), a.getMonth(), a.getDate());
       d.setDate(d.getDate() + ((dow - (((d.getDay() + 6) % 7) + 1)) + 7) % 7);
       for (let n = 0; d <= b && n < 800; n++, d.setDate(d.getDate() + 7)) {
         const iso = isoOf(d);
         if (exc.includes(iso) || closedLabelOf(d)) continue;
+        if (gk && plStageHit(gk, iso)) continue;   // période de stage du bloc : pas de cours
         out.push(iso);
       }
       return out;
@@ -5208,8 +5220,12 @@
       if (s0 === null || e0 === null || e0 <= s0) errs.push("L'heure de fin doit être après l'heure de début.");
       if (slot.mode === 'one' ? !slot.date : (!slot.from || !slot.to || !slot.dow || slot.to < slot.from)) errs.push(slot.mode === 'one' ? "Choisissez la date." : "Choisissez le jour de la semaine et une période valide (du … jusqu'au …).");
       if (errs.length) return errs;
+      if (slot.mode === 'one') {
+        const st = plStageHitCourse(c, slot.date);
+        if (st) return [`Période de stage « ${st.label} » (du ${frOfIso(st.from)} au ${frOfIso(st.to || st.from)}, ${plStageWhere(st)}) : aucun cours ne peut être planifié le ${frOfIso(slot.date)}.`];
+      }
       const occ = plOcc(slot);
-      if (!occ.length) return ["Aucune date de cours dans cette période (congés du calendrier académique ou dates exclues) : vérifiez les dates."];
+      if (!occ.length) return ["Aucune date de cours dans cette période (congés du calendrier académique, périodes de stage ou dates exclues) : vérifiez les dates."];
       const oset = new Set(occ), grp = plGroup(c), grpKeys = courseGroupsOf(c).map(g => g.key), tset = slot.teachers || [];
       const seen = new Set();
       const add = (kind, o, dates, extra) => {
@@ -5269,12 +5285,12 @@
     function closePlanModal() { document.getElementById('planModal').classList.add('hidden'); }
     function plShowTab(tab) {
       plTab = tab;
-      ['plan', 'dispo'].forEach(t => {
+      ['plan', 'dispo', 'stage'].forEach(t => {
         document.getElementById('plPane_' + t).classList.toggle('hidden', t !== tab);
         const b = document.getElementById('plTab_' + t);
         b.className = 'px-3 py-1 rounded text-xs font-bold ' + (t === tab ? 'bg-white text-[#0a3a60]' : 'bg-white/10 text-white hover:bg-white/20');
       });
-      if (tab === 'plan') plRender(); else plRenderDispo();
+      if (tab === 'plan') plRender(); else if (tab === 'stage') plRenderStage(); else plRenderDispo();
     }
     function plSections() { return Array.from(new Set(courses.flatMap(c => courseGroupsOf(c).map(g => g.section)).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'fr')); }
     function plBlocsOf(sec) { return Array.from(new Set(courses.flatMap(c => courseGroupsOf(c)).filter(g => g.section === sec && g.bloc).map(g => g.bloc))).sort((a, b) => a.localeCompare(b, 'fr', {numeric: true})); }
@@ -5416,7 +5432,7 @@
       const PX = 38, H = (h1 - h0) * PX, todayIso = isoOf(new Date());
       const hours = Array.from({length: h1 - h0}, (_, i) => `<div class="text-[10px] text-slate-500 text-right pr-1 border-t border-slate-200" style="height:${PX}px">${String(h0 + i).padStart(2, '0')}:00</div>`).join('');
       const cols = days.map(d => {
-        const iso = isoOf(d), closed = closedLabelOf(d);
+        const iso = isoOf(d), closed = closedLabelOf(d), stg = plStageHit(plViewKeys(), iso);
         const list = ents.filter(e => e.iso === iso).sort((a, b) => a.st - b.st || a.en - b.en);
         let clusterEnd = -1, cluster = [];
         const place = () => { const n = Math.max(...cluster.map(c => c.col)) + 1; cluster.forEach(c => { c.n = n; }); cluster = []; };
@@ -5440,7 +5456,7 @@
         }).join('');
         return `<div class="flex-1 min-w-[120px] border-l border-slate-300"><div class="text-center text-[11px] font-bold py-1 ${iso === todayIso ? 'bg-amber-400 text-slate-900' : 'bg-[#0a3a60] text-white'}">${PL_DAYS[plDowOf(iso) - 1]} ${fmtDM(d)}</div>
           <div class="relative select-none ${closed ? 'bg-slate-200' : ''}" data-pliso="${iso}" data-plh0="${h0}" onmousedown="plColDown(event,'${iso}',${h0},${PX})" style="height:${H}px;cursor:cell;background-image:repeating-linear-gradient(to bottom,#e2e8f0 0,#e2e8f0 1px,transparent 1px,transparent ${PX}px)">
-            ${closed ? `<div class="absolute inset-x-0 top-1 text-center text-[10px] font-semibold text-slate-600 px-1">${escapeHtml(closed)}</div>` : ''}${plBlockOverlay(iso, h0, h1, PX)}${blocks}</div></div>`;
+            ${closed ? `<div class="absolute inset-x-0 top-1 text-center text-[10px] font-semibold text-slate-600 px-1">${escapeHtml(closed)}</div>` : ''}${(!closed && stg) ? `<div class="absolute inset-0 pointer-events-none flex items-start justify-center text-center text-[10px] font-bold text-violet-900 px-1 pt-1" style="background-image:repeating-linear-gradient(45deg,rgba(139,92,246,.30) 0,rgba(139,92,246,.30) 5px,rgba(237,233,254,.55) 5px,rgba(237,233,254,.55) 10px)" title="${escapeHtml(stg.label + ' — aucun cours possible')}">⛔ ${escapeHtml(stg.label)}</div>` : ''}${plBlockOverlay(iso, h0, h1, PX)}${blocks}</div></div>`;
       }).join('');
       box.innerHTML = `<div class="border border-slate-300 rounded overflow-auto max-h-[70vh]"><div class="flex min-w-[860px]"><div class="w-12 shrink-0"><div class="py-1 text-[11px]">&nbsp;</div>${hours}</div>${cols}</div></div>
         <p class="mt-1 text-[11px] text-slate-500">Cliquez dans une colonne pour planifier un cours à cette heure, ou sur un cours pour le modifier. Gris : congé du calendrier académique. Contour rouge : séance qui ne respecte plus une règle.</p>`;
@@ -5462,6 +5478,76 @@
         out.push({s, who: (s.teachers || []).filter(t => tset.has(plEm(t))).map(t => plTeacherName(t).split(' ').slice(-1)[0]).join(', ')});
       });
       return out;
+    }
+
+    // ----- onglet « Périodes de stage » -----
+    let plStageEdit = null;
+    function plStageGroupsAll() { const out = []; plSections().forEach(sec => { out.push({key: sec + '|*', label: sec + ' — tous les blocs'}); plBlocsOf(sec).forEach(b => out.push({key: grpKey(sec, b), label: sec + ' · ' + b})); }); return out; }
+    function plRenderStage() {
+      const box = document.getElementById('plStageBody'); if (!box) return;
+      const ro = !!YEAR_RO, list = (plan.stages || []).slice().sort((a, b) => String(a.from).localeCompare(String(b.from)));
+      const rows = list.map(st => `<div class="flex flex-wrap items-center gap-2 border border-violet-200 bg-violet-50 rounded px-2 py-1.5 mb-1">
+          <span class="font-bold text-violet-800">⛔ ${escapeHtml(st.label)}</span>
+          <span>du <b>${frOfIso(st.from)}</b> au <b>${frOfIso(st.to || st.from)}</b></span>
+          <span class="flex-1 text-slate-600">${escapeHtml(plStageWhere(st))}</span>
+          <button ${ro ? 'disabled' : ''} onclick="plStageOpen('${st.id}')" class="px-2 py-0.5 text-sky-700 hover:bg-sky-100 rounded font-semibold">✏ Modifier</button>
+          <button ${ro ? 'disabled' : ''} onclick="plStageDel('${st.id}')" class="px-2 py-0.5 text-red-700 hover:bg-red-100 rounded font-semibold">🗑</button></div>`).join('');
+      let form = '';
+      if (plStageEdit) {
+        const e = plStageEdit, groups = plStageGroupsAll();
+        form = `<div class="border border-slate-300 rounded p-3 mb-3 bg-white">
+          <h4 class="font-bold text-[#0a3a60] mb-2">${e.id ? 'Modifier la période' : 'Nouvelle période de stage'}</h4>
+          <div class="grid sm:grid-cols-[2fr_1fr_1fr] gap-2 mb-2">
+            <div><label class="block font-semibold mb-0.5">Libellé</label><input id="plgLabel" type="text" value="${escapeHtml(e.label || '')}" placeholder="Période de stage XXXX" class="w-full border border-slate-300 rounded px-2 py-1.5"></div>
+            <div><label class="block font-semibold mb-0.5">Du</label><input id="plgFrom" type="date" value="${escapeHtml(e.from || '')}" class="w-full border border-slate-300 rounded px-2 py-1.5"></div>
+            <div><label class="block font-semibold mb-0.5">Au</label><input id="plgTo" type="date" value="${escapeHtml(e.to || '')}" class="w-full border border-slate-300 rounded px-2 py-1.5"></div></div>
+          <div class="font-semibold mb-1">Bloc(s) / formation(s) concerné(s) <span class="font-normal text-slate-500">(plusieurs possibles)</span></div>
+          <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-0.5 max-h-48 overflow-auto border border-slate-200 rounded p-2 mb-2">${groups.map(g => `<label class="flex items-center gap-1.5 ${g.key.slice(-2) === '|*' ? 'font-bold mt-1' : 'pl-4'}"><input type="checkbox" name="plgGrp" value="${escapeHtml(g.key)}" ${(e.groups || []).includes(g.key) ? 'checked' : ''}> ${escapeHtml(g.label)}</label>`).join('') || '<span class="text-slate-500">Aucune UE encodée : créez d\'abord les UE avec leur bachelier / bloc.</span>'}</div>
+          <div id="plgErr" class="hidden mb-2 p-2 bg-red-50 border border-red-300 text-red-800 rounded"></div>
+          <div class="flex gap-2"><button onclick="plStageSave()" class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold shadow">Enregistrer</button><button onclick="plStageCancel()" class="px-3 py-1.5 text-slate-600 hover:bg-slate-100 rounded">Annuler</button></div></div>`;
+      }
+      box.innerHTML = `<p class="mb-2 max-w-3xl">Pendant une période de stage, <b>aucun cours ne peut être planifié</b> pour les blocs concernés (blocage strict). Les séries hebdomadaires sautent automatiquement ces dates, comme pour les congés ; la période apparaît en violet dans le planning et dans l'horaire annuel des étudiants. Les autres blocs ne sont pas touchés.</p>
+        <button ${ro ? 'disabled' : ''} onclick="plStageOpen('')" class="px-3 py-1.5 bg-violet-700 hover:bg-violet-800 text-white rounded font-bold shadow mb-3">➕ Ajouter une période de stage</button>
+        ${form}${rows || '<p class="text-slate-500">Aucune période de stage encodée.</p>'}`;
+    }
+    function plStageOpen(id) {
+      const st = (plan.stages || []).find(x => x.id === id);
+      plStageEdit = st ? JSON.parse(JSON.stringify(st)) : {id: '', label: '', from: '', to: '', groups: plSection && plBloc ? [grpKey(plSection, plBloc)] : []};
+      plRenderStage();
+    }
+    function plStageCancel() { plStageEdit = null; plRenderStage(); }
+    function plStageSave() {
+      if (YEAR_RO) { roBlock(); return; }
+      const g = id => document.getElementById(id), errs = [];
+      const label = g('plgLabel').value.trim(), from = g('plgFrom').value, to = g('plgTo').value || from;
+      const groups = Array.from(document.querySelectorAll('input[name="plgGrp"]:checked')).map(x => x.value);
+      if (!label) errs.push("Écrivez un libellé (par exemple « Période de stage Orthoptie Bloc 2 »).");
+      if (!from || !dateFromIso(from)) errs.push("Choisissez la date de début.");
+      else if (to < from) errs.push("La date de fin doit être après la date de début.");
+      if (!groups.length) errs.push("Cochez au moins un bloc ou une formation.");
+      if (errs.length) { const eb = g('plgErr'); eb.classList.remove('hidden'); eb.innerHTML = errs.map(escapeHtml).join('<br>'); return; }
+      const before = new Map(plan.slots.map(x => [x.id, plOcc(x).length]));
+      const st = {id: plStageEdit.id || ('stg' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)), label, from, to, groups};
+      if (!plan.stages) plan.stages = [];
+      const i = plan.stages.findIndex(x => x.id === st.id);
+      if (i >= 0) plan.stages[i] = st; else plan.stages.push(st);
+      const lost = {}, moved = [];
+      plan.slots.forEach(x => {
+        const c = plCourse(x.courseId), nm = c ? (c.codeUE || c.titre || '?') : '?';
+        if (x.mode === 'one') { if (x.date >= from && x.date <= to && plStageHitCourse(c, x.date) && plStageHitCourse(c, x.date).id === st.id) moved.push(`${nm} le ${frOfIso(x.date)}`); return; }
+        const d = (before.get(x.id) || 0) - plOcc(x).length; if (d > 0) lost[nm] = (lost[nm] || 0) + d;
+      });
+      plStageEdit = null; plPersist(); plRenderStage();
+      const lk = Object.keys(lost), msgs = [];
+      if (lk.length) msgs.push(`${lk.reduce((n, k) => n + lost[k], 0)} séance(s) du planning tombent dans la période et sont retirées automatiquement : ${lk.map(k => k + ' (' + lost[k] + ')').join(', ')}.`);
+      if (moved.length) msgs.push(`À déplacer (séance ponctuelle en période de stage, marquée en rouge dans le planning) : ${moved.join(', ')}.`);
+      if (msgs.length) alert("Période enregistrée.\n\n" + msgs.join('\n\n') + "\n\nCliquez ensuite sur « Générer » pour mettre à jour les UE.");
+    }
+    function plStageDel(id) {
+      if (YEAR_RO) { roBlock(); return; }
+      const st = (plan.stages || []).find(x => x.id === id); if (!st) return;
+      if (!confirm(`Supprimer la période « ${st.label} » ? Les séries de cours reprennent à ces dates (cliquez ensuite sur « Générer » pour mettre à jour les UE).`)) return;
+      plan.stages = plan.stages.filter(x => x.id !== id); plPersist(); plRenderStage();
     }
     function plBlockOverlay(iso, h0, h1, PX) {
       const hatch = 'background-image:repeating-linear-gradient(45deg,rgba(248,113,113,.45) 0,rgba(248,113,113,.45) 4px,rgba(254,226,226,.55) 4px,rgba(254,226,226,.55) 8px)';
@@ -5592,7 +5678,7 @@
       for (let w = 0; w < 6 && cur <= last; w++) {
         let tds = '';
         for (let i = 0; i < 6; i++) {
-          const iso = isoOf(cur), inM = cur.getMonth() === m, closed = closedLabelOf(cur), list = (byDay[iso] || []).slice().sort((a, b) => a.st - b.st);
+          const iso = isoOf(cur), inM = cur.getMonth() === m, closed = closedLabelOf(cur), stg = closed ? null : plStageHit(plViewKeys(), iso), list = (byDay[iso] || []).slice().sort((a, b) => a.st - b.st);
           const bands = PL_BANDS.map((b, bi) => {
             const chips = list.filter(e => plBand(e.st) === bi).map(e => {
               const c0 = plCourse(e.s.courseId), r = locaux.find(x => x.id === e.s.roomId);
@@ -5606,8 +5692,8 @@
               : busy.map(x => { const c1 = plCourse(x.s.courseId); return `<div class="text-[9px] font-semibold text-orange-900 leading-tight" title="${escapeHtml(x.who + ' donne déjà ' + (c1 ? c1.codeUE : '') + ' ' + x.s.start + '-' + x.s.end)}">déjà pris · ${escapeHtml(x.who)} · ${escapeHtml(c1 ? c1.codeUE : '')}</div>`; }).join('');
             return `<div onclick="plMonthBandClick('${iso}',${bi})" ${blk ? 'title="Enseignant indisponible"' : ''} style="${sty}" class="${sty ? '' : b.cls} border-t border-slate-200 px-0.5 pb-0.5 min-h-[26px] cursor-cell"><span class="text-[8px] uppercase tracking-wide text-slate-400">${b.k}</span>${note}${chips}</div>`;
           }).join('');
-          tds += `<td class="align-top border border-slate-300 p-0 min-w-[130px] ${inM ? (closed ? 'bg-slate-200' : 'bg-white') : 'bg-slate-100 opacity-60'}">
-            <div class="flex items-center justify-between px-1 py-0.5"><span class="text-[11px] font-bold ${iso === todayIso ? 'bg-amber-400 text-slate-900 rounded px-1' : 'text-slate-700'}">${cur.getDate()}</span>${closed ? `<span class="text-[9px] text-slate-600 truncate ml-1">${escapeHtml(closed)}</span>` : ''}</div>${bands}</td>`;
+          tds += `<td class="align-top border border-slate-300 p-0 min-w-[130px] ${inM ? (closed ? 'bg-slate-200' : (stg ? 'bg-violet-100' : 'bg-white')) : 'bg-slate-100 opacity-60'}">
+            <div class="flex items-center justify-between px-1 py-0.5"><span class="text-[11px] font-bold ${iso === todayIso ? 'bg-amber-400 text-slate-900 rounded px-1' : 'text-slate-700'}">${cur.getDate()}</span>${closed ? `<span class="text-[9px] text-slate-600 truncate ml-1">${escapeHtml(closed)}</span>` : (stg ? `<span class="text-[9px] font-bold text-violet-800 truncate ml-1" title="${escapeHtml(stg.label + ' — aucun cours possible')}">⛔ ${escapeHtml(stg.label)}</span>` : '')}</div>${bands}</td>`;
           cur.setDate(cur.getDate() + 1);
         }
         cur.setDate(cur.getDate() + 1);   // dimanche : pas de cours
@@ -5756,7 +5842,8 @@
       const c = plCourse(s.courseId), occ = plOcc(s), per = plPer(s);
       const others = plOthers().filter(x => x.id !== s.id);
       const planned = plPlannedOf(s.courseId, others) + occ.length * per, target = c ? plTarget(c) : 0;
-      g('plsInfo').innerHTML = `<b>${occ.length}</b> séance(s) × <b>${per}</b> période(s) = <b>${occ.length * per}</b> p pour cette planification.<br>
+      let stSkip = ''; if (!one && c && (plan.stages || []).length) { const all = plOcc(s, true).filter(i => !occ.includes(i)); if (all.length) { const labs = Array.from(new Set(all.map(i => (plStageHitCourse(c, i) || {}).label).filter(Boolean))); stSkip = `<br><span class="text-violet-800 font-semibold">⛔ ${all.length} date(s) ignorée(s) : période de stage « ${escapeHtml(labs.join(' / '))} ».</span>`; } }
+      g('plsInfo').innerHTML = `<b>${occ.length}</b> séance(s) × <b>${per}</b> période(s) = <b>${occ.length * per}</b> p pour cette planification.${stSkip}<br>
         UE : ${plPeriodTag(planned, target)} (total planifié / périodes de l'UE)`
         + (one ? '' : `<br>ou <input id="plsN" type="number" min="1" max="60" value="${plNVal}" oninput="plNVal=this.value" class="w-14 border border-slate-300 rounded px-1 py-0.5"> séance(s) <button type="button" onclick="plFillN()" class="px-2 py-0.5 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded font-semibold">Placer ce nombre de séances</button>`)
         + (one || !c || !target ? '' : ` <button type="button" onclick="plFillTo()" class="ml-2 px-2 py-0.5 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded font-semibold">🎯 Calculer la date de fin pour atteindre ${target} p</button>`);
@@ -5823,6 +5910,7 @@
       const seen = new Set(), out = [];
       const byKey = {};
       plan.slots.filter(s => s.courseId === c.id).forEach(s => plOcc(s).forEach(iso => {
+        if (plStageHitCourse(c, iso)) return;   // blocage dur : aucune séance créée pendant un stage du bloc
         const k = iso + '|' + s.start + '|' + s.end;
         if (seen.has(k)) { (s.teachers || []).forEach(t => { if (!byKey[k].teachers.includes(plEm(t))) byKey[k].teachers.push(plEm(t)); }); if (s.note && !byKey[k].note.split(' / ').includes(s.note)) byKey[k].note = byKey[k].note ? byKey[k].note + ' / ' + s.note : s.note; return; }
         seen.add(k);
@@ -6182,7 +6270,8 @@
         const s0 = timeToMin(s.start), e0 = timeToMin(s.end); if (s0 == null || e0 == null) return;
         plOcc(s).forEach(iso => occ.push([iso, s.courseId, s0, e0, s.note || '']));
       });
-      return {year: YEAR, email: '', name: g.name, courses: list, occ, closed: plClosedForYear(), at: new Date().toISOString()};
+      const stages = (plan.stages || []).filter(st => plStageMatch(st, [gk])).map(st => ({from: st.from, to: st.to || st.from, label: st.label}));
+      return {year: YEAR, email: '', name: g.name, courses: list, occ, closed: plClosedForYear(), stages, at: new Date().toISOString()};
     }
     function plStudentMenu() {
       const groups = plGroups();
@@ -6200,7 +6289,12 @@
       const sup = n => String(n).split('').map(ch => '⁰¹²³⁴⁵⁶⁷⁸⁹'[+ch]).join('');
       snap.courses.forEach(c => { snap.occ.filter(o => o[1] === c.id && o[4]).forEach(o => { const k = c.id + '|' + o[4]; if (!noteNo[k]) { noteNo[k] = ++nn; noteList[k] = {cid: c.id, text: o[4], dates: []}; } noteList[k].dates.push(o[0]); }); });
       snap.occ.forEach(([iso, cid, s0, e0, note]) => { (byDate[iso] = byDate[iso] || []).push({cid, s0, e0, note: note || '', key: cid + '|' + (note || '')}); if (!last || iso > last) last = iso; });
-      const closedOf = d => { const iso = isoOf(d), hit = (snap.closed || []).find(c => c.from && iso >= c.from && iso <= (c.to || c.from)); return hit ? (hit.label || 'Jour fermé') : null; };
+      const closedOf = d => {
+        const iso = isoOf(d), hit = (snap.closed || []).find(c => c.from && iso >= c.from && iso <= (c.to || c.from));
+        if (hit) return hit.label || 'Jour fermé';
+        const sg = (snap.stages || []).find(c => c.from && iso >= c.from && iso <= (c.to || c.from));
+        return sg ? '§' + sg.label : null;   // « § » : période de stage (violet)
+      };
       const y1 = parseInt(String(snap.year).slice(0, 4), 10) || new Date().getFullYear();
       const start = mondayOf(new Date(y1, 7, 24));
       let endD = new Date(y1 + 1, 6, 5); if (last && dateFromIso(last) > endD) endD = dateFromIso(last);
@@ -6218,14 +6312,14 @@
       for (let di = 0; di < nDays; di++) {
         const days = weeks.map(w => new Date(w.getFullYear(), w.getMonth(), w.getDate() + di));
         const closed = days.map(d => (byDate[isoOf(d)] || []).length ? null : closedOf(d));   // un jour avec séance n'est jamais masqué par un congé
-        let head = ''; days.forEach((d, i) => { head += `<th class="dt${closed[i] ? ' dc' : ''}">${dm(d)}</th>`; });
+        let head = ''; days.forEach((d, i) => { head += `<th class="dt${closed[i] ? (closed[i][0] === '§' ? ' dc sg' : ' dc') : ''}">${dm(d)}</th>`; });
         // barres rouges (congés) : colonnes consécutives de même libellé fusionnées sur les 6 plages
         const bars = {}; for (let i = 0; i < days.length;) { if (!closed[i]) { i++; continue; } let j = i; while (j + 1 < days.length && closed[j + 1] === closed[i]) j++; bars[i] = {len: j - i + 1, label: closed[i]}; i = j + 1; }
         let rows = '';
         for (let bi = 0; bi < PL_YBANDS.length; bi++) {
           let tds = '';
           for (let i = 0; i < days.length;) {
-            if (closed[i]) { if (bi === 0 && bars[i]) tds += `<td class="cl" rowspan="${PL_YBANDS.length}" colspan="${bars[i].len}"><div class="v">${escapeHtml(bars[i].label)}</div></td>`; i += bars[i] ? bars[i].len : 1; continue; }
+            if (closed[i]) { if (bi === 0 && bars[i]) tds += `<td class="cl${bars[i].label[0] === '§' ? ' sg' : ''}" rowspan="${PL_YBANDS.length}" colspan="${bars[i].len}"><div class="v">${escapeHtml(bars[i].label.replace(/^§/, ''))}</div></td>`; i += bars[i] ? bars[i].len : 1; continue; }
             const ck = cell(isoOf(days[i]), bi);
             if (!ck) { tds += '<td></td>'; i++; continue; }
             const cid = ck.split('|')[0], mark = noteNo[ck] ? '<span class="mk">' + sup(noteNo[ck]) + '</span>' : '';   // case vide : une case par semaine, quadrillage visible comme dans Excel
@@ -6242,7 +6336,7 @@
         const when = c.times.slice().sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1]))).map(([dw, s, e]) => `${NAMES[dw - 1] || '?'} (${plHM(timeToMin(s))}-${plHM(timeToMin(e))})`).join(' · ');
         return `<table class="lgt"><tr><td class="lgn" style="background:${color(c.id)}">(${c.n})</td><td class="lgd"><b>${escapeHtml(c.codeUE)} ${escapeHtml(c.titre)}</b>${c.periodes ? ' (' + escapeHtml(String(c.periodes)) + ')' : ''}<br><span class="gr">${escapeHtml(c.profs ? c.profs : [c.section, c.bloc].filter(Boolean).join(' · '))}</span>${when ? ' — <b>' + escapeHtml(when) + '</b>' : ''}${Object.keys(noteList).filter(k => noteList[k].cid === c.id).map(k => { const nl = noteList[k], ds = Array.from(new Set(nl.dates)).sort(); const dtxt = ds.length > 6 ? `${ds.length} séances du ${dm(dateFromIso(ds[0]))} au ${dm(dateFromIso(ds[ds.length - 1]))}` : ds.map(d => dm(dateFromIso(d))).join(', '); const quand = ds.length === 1 ? 'le ' + dtxt : (ds.length > 6 ? dtxt : 'les ' + dtxt); return `<br><span class="nt">– <b>${sup(noteNo[k])}</b> <b>${escapeHtml(nl.text)}</b> ${escapeHtml(quand)}</span>`; }).join('')}</td></tr></table>`;
       }).join('') || '<p>Aucune UE planifiée.</p>';
-      return `<section><h1>Année scolaire ${escapeHtml(String(snap.year).replace('-', '/'))} - ${escapeHtml(snap.name)}</h1>${blocks}<div class="lgs">${legend}</div><p class="ft">AM : cours commençant avant 12h30 · PM : de 12h30 à 17h · SOIR : dès 17h (heure exacte entre parenthèses dans la légende). Rouge : congé / jour fermé. Horaire provisoire susceptible d'être modifié.</p></section>`;
+      return `<section><h1>Année scolaire ${escapeHtml(String(snap.year).replace('-', '/'))} - ${escapeHtml(snap.name)}</h1>${blocks}<div class="lgs">${legend}</div><p class="ft">AM : cours commençant avant 12h30 · PM : de 12h30 à 17h · SOIR : dès 17h (heure exacte entre parenthèses dans la légende). Rouge : congé / jour fermé.${(snap.stages || []).length ? ' Violet : période de stage.' : ''} Horaire provisoire susceptible d'être modifié.</p></section>`;
     }
     function plYearDocument(snaps) {
       const css = `@page{size:A4 landscape;margin:6mm}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;margin:0;color:#000}
@@ -6250,7 +6344,7 @@
         table{width:100%;table-layout:fixed;border-collapse:collapse;margin-bottom:.6mm}td,th{border:.25mm solid #000;padding:0;overflow:hidden}
         th.dt{background:#000;color:#fff;font-size:4.8pt;font-weight:normal;height:2.8mm;text-align:center}th.dc{background:#b22222}
         td{height:9mm;font-size:7pt;line-height:1}td.dn{background:#000;color:#fff;font-size:8pt;text-align:center;font-weight:bold;letter-spacing:.3mm}td.bn{background:#999;font-size:6.5pt;font-weight:bold;text-align:center}
-        td.uc{text-align:left;padding-left:.4mm;font-weight:bold;white-space:nowrap}td.uc .mk{font-size:11pt;line-height:0;font-weight:bold;color:#7c2d12}.nt{color:#7c2d12}td.cl{background:#b22222;color:#fff;text-align:center;font-size:6pt;font-weight:bold}
+        td.uc{text-align:left;padding-left:.4mm;font-weight:bold;white-space:nowrap}td.uc .mk{font-size:11pt;line-height:0;font-weight:bold;color:#7c2d12}.nt{color:#7c2d12}td.cl.sg{background:#5b21b6}th.dc.sg{background:#5b21b6;color:#fff}td.cl{background:#b22222;color:#fff;text-align:center;font-size:6pt;font-weight:bold}
         .v{writing-mode:vertical-rl;transform:rotate(180deg);margin:auto;white-space:nowrap}
         .lgs{column-count:2;column-gap:5mm;margin-top:2mm;font-size:7.5pt}.lgt{break-inside:avoid;margin:0 0 1mm;table-layout:auto}.lgt td{height:auto;font-size:7.5pt;line-height:1.25;padding:.6mm 1.2mm}.lgn{width:11mm;text-align:center;font-weight:bold;vertical-align:middle}.lgd{vertical-align:middle}.gr{color:#444}
         .ft{font-size:6pt;color:#555;margin:1.5mm 0 0}.bar{padding:6px;background:#e2e8f0;font-size:13px}.bar button{padding:6px 14px;font-weight:bold;cursor:pointer}@media print{.bar{display:none}}`;
@@ -9819,6 +9913,7 @@
       document.getElementById('calendarModal').classList.remove('hidden');
       renderCalendarList();
     }
+    function calOpenStages() { closeCalendarModal(); plTab = 'stage'; openPlanModal(); }
     function closeCalendarModal() { document.getElementById('calendarModal').classList.add('hidden'); }
     function renderCalendarList() {
       const box = document.getElementById('calList');
