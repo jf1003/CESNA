@@ -650,11 +650,11 @@
         <div><label class="font-semibold block mb-0.5">Au (inclus)</label><input type="date" id="pdsTo" class="w-full border border-slate-300 rounded px-2 py-1"></div>
         <div class="col-span-2 flex gap-2">
           <button type="button" onclick="plPdsPreset('year')" class="px-2 py-1 bg-slate-200 hover:bg-slate-300 rounded font-semibold">Toute l'année scolaire</button>
-          <button type="button" onclick="plPdsPreset('week')" class="px-2 py-1 bg-slate-200 hover:bg-slate-300 rounded font-semibold">Cette semaine seulement (lundi → vendredi)</button>
+          <button type="button" onclick="plPdsPreset('week')" class="px-2 py-1 bg-slate-200 hover:bg-slate-300 rounded font-semibold">Cette semaine seulement (lundi → samedi)</button>
         </div>
         <div class="col-span-2"><label class="font-semibold block mb-0.5">Jours de la semaine</label>
           <div class="flex flex-wrap gap-3">
-            <label><input type="checkbox" class="pdsDay" value="1"> Lundi</label><label><input type="checkbox" class="pdsDay" value="2"> Mardi</label><label><input type="checkbox" class="pdsDay" value="3"> Mercredi</label><label><input type="checkbox" class="pdsDay" value="4"> Jeudi</label><label><input type="checkbox" class="pdsDay" value="5"> Vendredi</label></div></div>
+            <label><input type="checkbox" class="pdsDay" value="1"> Lundi</label><label><input type="checkbox" class="pdsDay" value="2"> Mardi</label><label><input type="checkbox" class="pdsDay" value="3"> Mercredi</label><label><input type="checkbox" class="pdsDay" value="4"> Jeudi</label><label><input type="checkbox" class="pdsDay" value="5"> Vendredi</label><label><input type="checkbox" class="pdsDay" value="6"> Samedi</label></div></div>
         <div class="col-span-2"><label class="font-semibold block mb-0.5">Plages</label>
           <div class="flex gap-4"><label><input type="checkbox" class="pdsHalf" value="m"> Matin</label><label><input type="checkbox" class="pdsHalf" value="a"> Après-midi (et soir)</label></div></div>
         <div class="col-span-2"><label class="font-semibold block mb-0.5">Note (facultatif)</label><input type="text" id="pdsNote" maxlength="120" class="w-full border border-slate-300 rounded px-2 py-1" placeholder="ex. autre employeur, formation, congé…"></div>
@@ -5158,16 +5158,16 @@
     function plOthers() {
       return plan.slots.map(x => (plEdit && plEdit.skip && x.id === plEdit.skip.id) ? Object.assign({}, x, {exc: (x.exc || []).concat(plEdit.skip.date)}) : x);
     }
-    // Indisponibilités = événements façon Outlook : {id, type:'no', from, to, dows:[1-5], halves:['m','a'], note}
+    // Indisponibilités = événements façon Outlook : {id, type:'no', from, to, dows:[1-6], halves:['m','a'], note}
     //  - par défaut un enseignant est disponible ; seuls les événements « indisponible » bloquent le planning
     //  - ancien réglage hebdomadaire (plan.dispos) toujours pris en compte s'il existe
     function plConfigured(email) { const e = plEm(email); return !!((plan.avail[e] || []).some(ev => ev.type === 'no') || plan.dispos[e]); }
     function plAvailable(email, iso, half) {
       const e = plEm(email), dow = plDowOf(iso);
-      if (dow < 1 || dow > 5) return true;
+      if (dow < 1 || dow > 6) return true;   // dimanche : jamais bloqué
       if ((plan.avail[e] || []).some(ev => ev.type === 'no' && iso >= ev.from && iso <= ev.to && (ev.dows || []).includes(dow) && (ev.halves || []).includes(half))) return false;
       const old = plan.dispos[e];
-      return !old || !!old[dow + half];
+      return !old || dow > 5 || !!old[dow + half];   // l'ancien réglage hebdomadaire ne couvre que lundi-vendredi : le samedi reste disponible
     }
     // demi-journée « m » (avant 12:30) ou « a » (après) indisponible pour l'enseignant sélectionné en vue enseignant ?
     // UE « active » (clic sur sa carte à gauche) : ses enseignants servent à afficher les plages indisponibles / déjà prises
@@ -5191,7 +5191,7 @@
     function plAbsSummary(email) {
       const yb = plYearBounds(), cnt = {}; let d = dateFromIso(yb.from); const end = dateFromIso(yb.to);
       for (let n = 0; d <= end && n < 400; n++, d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)) {
-        const dow = d.getDay() === 0 ? 7 : d.getDay(); if (dow > 5 || closedLabelOf(d)) continue;
+        const dow = d.getDay() === 0 ? 7 : d.getDay(); if (dow > 6 || closedLabelOf(d)) continue;
         const iso = isoOf(d);
         ['m', 'a'].forEach(hf => { if (!plAvailable(email, iso, hf)) { const k = dow + hf; cnt[k] = (cnt[k] || 0) + 1; } });
       }
@@ -5254,7 +5254,7 @@
         if (!plConfigured(t)) return;
         const bad = {};
         occ.forEach(iso => {
-          const dow = plDowOf(iso); if (dow < 1 || dow > 5) return;
+          const dow = plDowOf(iso); if (dow < 1 || dow > 6) return;
           [['m', s0 < PL_HALF], ['a', e0 > PL_HALF]].forEach(([half, need]) => {
             if (need && !plAvailable(t, iso, half)) { const k = dow + half; (bad[k] = bad[k] || []).push(iso); }
           });
@@ -6081,11 +6081,11 @@
     function plRenderDispoYear(t) {
       const yb = plYearBounds(), cfg = plConfigured(t.email);
       let cur = mondayOf(dateFromIso(yb.from)), end = dateFromIso(yb.to), rows = '';
-      const WD = ['L', 'M', 'M', 'J', 'V'];
+      const WD = ['L', 'M', 'M', 'J', 'V', 'S'];
       for (let n = 0; cur <= end && n < 60; n++) {
         const mon = isoOf(cur), cells = [];
         let allClosed = true;
-        for (let i = 0; i < 5; i++) {
+        for (let i = 0; i < 6; i++) {
           const d = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + i), iso = isoOf(d), closed = !!closedLabelOf(d);
           if (!closed) allClosed = false;
           ['m', 'a'].forEach(half => {
@@ -6093,7 +6093,7 @@
             cells.push(`<td ${closed ? '' : `data-c="${iso}${half}" onmousedown="plCellDown(event,'${iso}','${half}')" onmouseenter="plCellOver(event,'${iso}','${half}')"`} class="border border-white w-5 h-5 ${closed ? 'bg-slate-200' : (ok ? 'bg-emerald-100 hover:bg-emerald-300 cursor-pointer' : 'bg-red-400 hover:bg-red-300 cursor-pointer')}" title="${escapeHtml(PL_DAYS[i] + ' ' + frOfIso(iso) + ' ' + (half === 'm' ? 'matin' : 'après-midi') + (closed ? ' · congé' : ok ? '' : ' · indisponible'))}"></td>`);
           });
         }
-        const fri = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 4);
+        const fri = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 5);   // jusqu'au samedi
         rows += `<tr><td title="Ouvrir la fenêtre pour cette semaine" onclick="plOpenDEvent('', 'no', '${mon}', '${isoOf(fri)}')" class="pr-2 text-[10px] text-sky-700 underline cursor-pointer whitespace-nowrap">${fmtDM(cur)} → ${fmtDM(fri)}</td>${cells.join('')}</tr>`;
         cur = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 7);
       }
@@ -6164,7 +6164,7 @@
       const yb = plYearBounds();
       plDEdit = {id: id || null};
       const g = i => document.getElementById(i);
-      const mon = mondayOf(new Date()), wk = isoOf(mon), wkEnd = isoOf(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 4));
+      const mon = mondayOf(new Date()), wk = isoOf(mon), wkEnd = isoOf(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 5));
       const e = ev || {type: 'no', from: from || (wk >= yb.from && wk <= yb.to ? wk : yb.from), to: to || (wk >= yb.from && wk <= yb.to ? wkEnd : yb.from), dows: [], halves: [], note: ''};
       g('pdsTitle').textContent = (id ? 'Modifier une indisponibilité' : 'Ajouter une indisponibilité') + ' · ' + plTeacherName(plDispoSel);
       g('pdsFrom').value = e.from; g('pdsTo').value = e.to; g('pdsNote').value = e.note || '';
@@ -6177,7 +6177,7 @@
     function plPdsPreset(kind) {
       const yb = plYearBounds(), g = i => document.getElementById(i);
       if (kind === 'year') { g('pdsFrom').value = yb.from; g('pdsTo').value = yb.to; }
-      if (kind === 'week') { const f = dateFromIso(g('pdsFrom').value) || new Date(); const m = mondayOf(f); g('pdsFrom').value = isoOf(m); g('pdsTo').value = isoOf(new Date(m.getFullYear(), m.getMonth(), m.getDate() + 4)); }
+      if (kind === 'week') { const f = dateFromIso(g('pdsFrom').value) || new Date(); const m = mondayOf(f); g('pdsFrom').value = isoOf(m); g('pdsTo').value = isoOf(new Date(m.getFullYear(), m.getMonth(), m.getDate() + 5)); }
     }
     function plClosePds() { document.getElementById('planDispoModal').classList.add('hidden'); plDEdit = null; }
     function plSavePds() {
