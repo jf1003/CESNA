@@ -1259,7 +1259,7 @@
               <input type="text" id="tmPrenom" class="w-full bg-white border border-slate-300 rounded px-2 py-1 outline-none focus:border-blue-600">
             </div>
             <div class="lg:col-span-2">
-              <label class="block text-slate-600 font-semibold mb-0.5 text-[11px]">Adresse e-mail officielle * (ex : nom.prenom@cesna.be)</label>
+              <label class="block text-slate-600 font-semibold mb-0.5 text-[11px]">Adresse e-mail officielle * (ex : nom.prenom@cesna.be) <span class="font-normal text-slate-400">— modifiable : corrige aussi le planning</span></label>
               <input type="text" id="tmEmail" class="w-full bg-white border border-slate-300 rounded px-2 py-1 outline-none focus:border-blue-600 read-only:bg-slate-100 read-only:text-slate-500">
             </div>
             <div>
@@ -2467,7 +2467,8 @@
       batch.set(db.collection(TEACHERS_COLLECTION).doc(email), {
         nom: t.nom || '', prenom: t.prenom || '', email: email,
         role: t.role === 'admin' ? 'admin' : 'teacher', actif: actif,
-        courseIds: Array.isArray(t.courseIds) ? t.courseIds : []
+        courseIds: Array.isArray(t.courseIds) ? t.courseIds : [],
+        aliases: Array.isArray(t.aliases) ? t.aliases.filter(a => a && a !== email) : []   // anciennes adresses : les séances déjà planifiées à son nom lui restent attribuées
       });
       batch.set(db.collection(DIRECTORY_COLLECTION).doc(email), {nom: t.nom || '', prenom: t.prenom || '', actif: actif});
       await batch.commit();
@@ -2592,7 +2593,7 @@
       document.getElementById('tmNom').value = t.nom || '';
       document.getElementById('tmPrenom').value = t.prenom || '';
       document.getElementById('tmEmail').value = t.email;
-      document.getElementById('tmEmail').readOnly = true;   // l'adresse sert d'identifiant : non modifiable
+      document.getElementById('tmEmail').readOnly = (t.email === SUPER_ADMIN_EMAIL || t.email === sessionUser.email);   // l'adresse du compte principal ou de l'administrateur connecté reste verrouillée
       document.getElementById('tmRole').value = t.role === 'admin' ? 'admin' : 'teacher';
       document.getElementById('tmActif').checked = t.actif !== false;
       const locked = t.email === sessionUser.email || t.email === SUPER_ADMIN_EMAIL;   // on ne peut pas se retirer ses propres droits
@@ -2613,24 +2614,35 @@
       const editEmail = document.getElementById('tmEditEmail').value;
       if (!nom || !email) { alert("Le nom et l'adresse e-mail sont obligatoires."); return; }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { alert("Adresse e-mail invalide."); return; }
-      if (!editEmail && teachersList.some(t => t.email === email)) { alert("Cette adresse existe déjà dans la liste."); return; }
-      if (!editEmail && !email.endsWith('@cesna.be') && !confirm(`L'adresse ${email} n'est pas en @cesna.be. Continuer quand même ?`)) return;
+      const renamed = !!editEmail && email !== editEmail;
+      if ((!editEmail || renamed) && teachersList.some(t => t.email === email)) { alert("Cette adresse existe déjà dans la liste."); return; }
+      if (renamed && (editEmail === SUPER_ADMIN_EMAIL || editEmail === sessionUser.email)) { alert("L'adresse de l'administrateur principal ou du compte connecté ne peut pas être changée ici."); return; }
+      if (renamed && !confirm(`Changer l'adresse de ${editEmail} en ${email} ?\n\n• Le planning et l'horaire seront reportés sur la nouvelle adresse.\n• Un mail pour choisir son mot de passe sera envoyé à ${email}.\n• L'ancienne adresse ne pourra plus se connecter.`)) return;
+      if ((!editEmail || renamed) && !email.endsWith('@cesna.be') && !confirm(`L'adresse ${email} n'est pas en @cesna.be. Continuer quand même ?`)) return;
 
       let role = document.getElementById('tmRole').value;
       let actif = document.getElementById('tmActif').checked;
       if (editEmail && (editEmail === sessionUser.email || editEmail === SUPER_ADMIN_EMAIL)) { role = 'admin'; actif = true; }
       const courseIds = [...tmSelected].filter(id => courses.some(c => c.id === id));
       const isNew = !editEmail;
+      const oldT = renamed ? teachersList.find(x => x.email === editEmail) : (editEmail ? teachersList.find(x => x.email === editEmail) : null);
+      const aliases = ((oldT && Array.isArray(oldT.aliases)) ? oldT.aliases : []).concat(renamed ? [editEmail] : []);
 
       const btn = document.getElementById('teacherSaveBtn');
       btn.disabled = true;
       try {
-        await saveTeacherDocs({nom, prenom, email, role, actif, courseIds});
+        await saveTeacherDocs({nom, prenom, email, role, actif, courseIds, aliases});
+        let renameNote = '';
+        if (renamed) renameNote = await migrateTeacherEmail(editEmail, email);
         if (editEmail === sessionUser.email) {
           sessionUser.nom = nom; sessionUser.prenom = prenom;
           document.getElementById('userChipLabel').textContent = `${teacherLabel(sessionUser)} (admin)`;
         }
-        let msg = isNew ? "Enseignant créé." : "Modifications enregistrées.";
+        let msg = isNew ? "Enseignant créé." : (renamed ? `Adresse changée : ${editEmail} → ${email}. ${renameNote}` : "Modifications enregistrées.");
+        if (renamed && actif && LOGIN_MODE !== 'name') {
+          try { await sendPasswordMail(email); msg += ` Un mail d'invitation (choix du mot de passe) a été envoyé à ${email}.`; }
+          catch (e) { msg += ` Le mail n'a pas pu partir (${authErrorText(e)}) : utilisez le bouton ✉.`; }
+        }
         if (isNew && actif && LOGIN_MODE === 'name') {
           msg = "Enseignant créé. (Mode sans mot de passe : aucun mail envoyé, il choisit simplement son nom à la connexion.)";
         } else if (isNew && actif) {
@@ -2649,6 +2661,31 @@
       } finally {
         btn.disabled = false;
       }
+    }
+
+    // Reporte une adresse corrigée : supprime l'ancien profil, déplace l'horaire publié, remplace l'adresse dans le planning de l'année en cours
+    async function migrateTeacherEmail(oldE, newE) {
+      const notes = [];
+      try {
+        const b = db.batch();
+        b.delete(db.collection(TEACHERS_COLLECTION).doc(oldE));
+        b.delete(db.collection(DIRECTORY_COLLECTION).doc(oldE));
+        await b.commit();
+      } catch (e) { notes.push("Ancien profil non supprimé (" + authErrorText(e) + ")."); }
+      try {
+        const sn = await yc('horaires').doc(oldE).get();
+        if (sn.exists) { await yc('horaires').doc(newE).set(sn.data()); await yc('horaires').doc(oldE).delete(); notes.push("Horaire publié déplacé."); }
+      } catch (e) { notes.push("Horaire publié à republier."); }
+      try {
+        if (typeof plLoad === 'function') await plLoad();
+        const eq = x => plEm(x) === plEm(oldE);
+        let n = 0;
+        (plan.slots || []).forEach(sl => { if ((sl.teachers || []).some(eq)) { sl.teachers = sl.teachers.map(x => eq(x) ? plEm(newE) : x).filter((x, i, a) => a.indexOf(x) === i); n++; } });
+        ['dispos', 'avail'].forEach(k => { const o = plan[k] || {}; Object.keys(o).forEach(key => { if (plEm(key) === plEm(oldE)) { o[plEm(newE)] = o[key]; delete o[key]; n++; } }); });
+        if (n && !YEAR_RO) { plPersist(); notes.push(`Planning mis à jour (${n} élément(s)).`); }
+        else if (n) notes.push("Année archivée : planning non modifié.");
+      } catch (e) { notes.push("Planning non mis à jour : " + ((e && e.message) || e)); }
+      return notes.join(' ');
     }
 
     async function resendTeacherInvite(email) {
@@ -10116,7 +10153,8 @@
     function sessionIsMine(s) {
       const t = (s && s.teachers) || [];
       if (!t.length || !sessionUser || !sessionUser.email) return true;
-      return t.map(x => String(x).toLowerCase()).includes(String(sessionUser.email).toLowerCase());
+      const mine = [sessionUser.email].concat(Array.isArray(sessionUser.aliases) ? sessionUser.aliases : []).map(x => String(x).toLowerCase());
+      return t.some(x => mine.includes(String(x).toLowerCase()));
     }
     // Pointer : un enseignant ne peut pointer que les séances prévues à son planning (il voit toutes les séances de l'UE) ; l'admin peut tout pointer
     function canPointSession(s) {
