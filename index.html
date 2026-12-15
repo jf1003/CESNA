@@ -6923,7 +6923,7 @@
           const z = new JSZip();
           for (const [nm, data] of Object.entries(files)) z.file(nm, nm === sheetPath ? sh.xml() : data, {createFolders: false});
           const blob = await z.generateAsync({type: 'uint8array', compression: 'DEFLATE'});
-          let base = `${nomAff}_Grille_${num}`.replace(/[\\/:*?"<>|]+/g, '-').trim(), nm = base, k = 2;
+          let base = `${nomAff} GE`.replace(/[\\/:*?"<>|]+/g, '-').trim(), nm = base, k = 2;
           while (used.has(nm.toLowerCase())) nm = `${base} (${k++})`;
           used.add(nm.toLowerCase());
           out.file(nm + '.xlsx', blob, {createFolders: false, compression: 'STORE'});
