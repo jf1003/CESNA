@@ -1,0 +1,152 @@
+    .rowpair { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; flex-shrink: 0; }
+    .rowpair > * { margin-bottom: 0 !important; flex: 1 1 380px; min-width: 0; }
+    /* Styles institutionnels et hachures pour le statut R (Retard) */
+    .bg-striped-retard {
+      background: repeating-linear-gradient(45deg,
+          #6ee7b7,
+          #6ee7b7 8px,
+          #a7f3d0 8px,
+          #a7f3d0 16px);
+      color: #065f46;
+    }
+
+    .header-primary {
+      background-color: #0a3a60;
+    }
+
+    .header-secondary {
+      background-color: #082d4a;
+    }
+
+    /* En-têtes de colonnes figés : le haut de page reste visible, seules les lignes défilent */
+    #attendanceTable thead, #gradesTable thead {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    /* fonds opaques : les lignes qui défilent ne doivent pas transparaître sous les en-têtes */
+    #attendanceTable thead tr.header-primary th, #gradesTable thead tr.header-primary th { background-color: #0a3a60; }
+    #attendanceTable thead tr.header-secondary th, #gradesTable thead tr.header-secondary th { background-color: #082d4a; }
+    /* bordures non fusionnées : sans cela, un liseré laissait transparaître le texte des lignes qui défilent */
+    #attendanceTable, #gradesTable { border-collapse: separate; border-spacing: 0; }
+    #attendanceTable th, #attendanceTable td, #gradesTable th, #gradesTable td { border-width: 0 1px 1px 0; }
+    #gradesTable th.border-l-\[6px\], #gradesTable td.border-l-\[6px\] { border-left-width: 6px; }
+
+    /* ===== Colonnes N° et Nom figées (on voit toujours quel étudiant on pointe en défilant vers la droite) ===== */
+    :root { --w1: 40px; }
+    #attendanceTable tbody td:nth-child(1):not(:only-child), #gradesTable tbody td:nth-child(1):not(:only-child),
+    #headerRowDates > th:nth-child(1), #headerRowHours > th:nth-child(1), #gradesHead > tr:first-child > th:nth-child(1) {
+      position: sticky; left: 0; z-index: 3;
+    }
+    #attendanceTable tbody td:nth-child(2):not(:only-child), #gradesTable tbody td:nth-child(2):not(:only-child),
+    #headerRowDates > th:nth-child(2), #gradesHead > tr:first-child > th:nth-child(2) {
+      position: sticky; left: var(--w1); z-index: 3; box-shadow: 2px 0 0 rgba(15, 23, 42, .12);
+    }
+    #attendanceTable tbody td:nth-child(1):not(:only-child), #gradesTable tbody td:nth-child(1):not(:only-child),
+    #attendanceTable tbody td:nth-child(2):not(:only-child), #gradesTable tbody td:nth-child(2):not(:only-child) { z-index: 2; }
+    /* fonds opaques pour les cellules figées (sinon les colonnes qui défilent transparaissent) */
+    #attendanceTable tbody tr:nth-child(odd) > td:nth-child(-n+2):not(:only-child), #gradesTable tbody tr:nth-child(odd) > td:nth-child(-n+2):not(:only-child) { background-color: #fffdf3; }
+    #attendanceTable tbody tr:nth-child(even) > td:nth-child(-n+2):not(:only-child), #gradesTable tbody tr:nth-child(even) > td:nth-child(-n+2):not(:only-child) { background-color: #ffffff; }
+    #attendanceTable tbody tr:hover > td:nth-child(-n+2):not(:only-child), #gradesTable tbody tr:hover > td:nth-child(-n+2):not(:only-child) { background-color: #fefce8; }
+    #viewPointages { -webkit-overflow-scrolling: touch; }
+
+    /* ===== Barre d'outils (sous le titre du cours) ===== */
+    .tb-btn:not(.hidden) { display: inline-flex; align-items: center; gap: .3rem; padding: .25rem .6rem; border: 1px solid #e2e8f0; border-radius: .375rem; background: #fff; color: #334155; font-weight: 600; font-size: .75rem; line-height: 1.1rem; transition: background .15s, border-color .15s; cursor: pointer; }
+    .tb-btn:hover { background: #f1f5f9; border-color: #94a3b8; }
+    .tb-btn[aria-expanded="true"] { background: #e0ecff; border-color: #3b82f6; color: #1e3a8a; }
+    .tb-sep { display: inline-block; width: 1px; height: 1.25rem; background: #e2e8f0; margin: 0 .15rem; }
+    .dd-wrap { position: relative; display: inline-block; }
+    .dd-wrap.hidden { display: none; }
+    .dd-menu { position: absolute; top: calc(100% + 4px); left: 0; min-width: 240px; background: #fff; border: 1px solid #cbd5e1; border-radius: .5rem; box-shadow: 0 10px 25px rgba(15, 23, 42, .18); padding: .25rem; z-index: 60; }
+    .dd-menu.right { left: auto; right: 0; }
+    .dd-item:not(.hidden) { display: flex; width: 100%; align-items: center; gap: .5rem; text-align: left; padding: .45rem .65rem; border-radius: .3rem; font-size: .75rem; font-weight: 600; color: #334155; cursor: pointer; }
+    .dd-item:hover { background: #eff6ff; color: #1e3a8a; }
+    .dd-sep { height: 1px; background: #e2e8f0; margin: .25rem 0; }
+    @media (max-width: 767px) {
+      #subBar { gap: .4rem; }
+      .tb-btn:not(.hidden) { padding: .45rem .7rem; font-size: .8rem; }
+      .tb-sep { display: none; }
+      .dd-wrap { display: block; width: 100%; }
+      .dd-wrap > .tb-btn { width: 100%; justify-content: space-between; }
+      .dd-menu, .dd-menu.right { position: static; min-width: 0; box-shadow: none; margin-top: 4px; background: #f8fafc; }
+      .dd-item:not(.hidden) { padding: .6rem .75rem; font-size: .85rem; }
+    }
+    /* ===== Téléphone ===== */
+    @media (max-width: 767px) {
+      :root { --w1: 28px; }
+      header#appHeader { max-height: 75vh; overflow-y: auto; }
+      header#appHeader .app-logo { display: none; }
+      header#appHeader .min-w-\[340px\] { min-width: 0; flex-basis: 100%; }
+      header#appHeader.mob-collapsed #subBar,
+      header#appHeader.mob-collapsed #quickActions,
+      header#appHeader.mob-collapsed #legendRow,
+      header#appHeader.mob-collapsed #courseDataPanel { display: none; }
+      header#appHeader .min-w-\[340px\] > .flex-1 { min-width: 0; max-width: 100%; }
+      #courseSelector { max-width: none; width: auto; flex: 1 1 0; min-width: 0; }
+      #courseTitleInput { width: 100%; flex-basis: 100%; }
+      /* colonnes de gauche plus étroites */
+      #headerRowDates > th:nth-child(1) { width: 28px !important; min-width: 28px !important; max-width: 28px !important; }
+      #headerRowDates > th:nth-child(2) { width: 120px !important; min-width: 120px !important; max-width: 120px !important; padding-left: 6px; padding-right: 4px; }
+      #headerRowDates > th:nth-child(3) { width: 44px !important; min-width: 44px !important; max-width: 44px !important; }
+      #headerRowDates > th:nth-child(4) { width: 52px !important; min-width: 52px !important; max-width: 52px !important; }
+      #attendanceTable tbody td:nth-child(2), #gradesTable tbody td:nth-child(2) { padding-left: 6px; padding-right: 4px; }
+      #attendanceTable tbody td:nth-child(2) .flex.items-center.gap-0\.5 { display: none; }
+      /* l'onglet des points défile en entier (texte + grille) pour garder de la place */
+      #viewPoints > div { overflow: auto; }
+      #viewPoints > div > .overflow-auto { overflow: visible; flex: none; }
+      #viewPoints > div > .shrink-0 { position: sticky; left: 0; width: calc(100vw - 24px); max-width: calc(100vw - 24px); }
+      #viewPoints p.max-w-4xl { display: none; }
+    }
+    @media (max-height: 520px) {
+      #pointageModal .h-20 { height: 3.25rem; }
+      #pointageModal > div { max-height: 96vh; overflow-y: auto; }
+    }
+
+
+    /* ===== Menu latéral administrateur (écrans ≥ 768 px ; sur téléphone l'ancien menu « Administration » reste utilisé) ===== */
+    #sideNav { display: none; }
+    @media (min-width: 768px) {
+      :root { --snw: 236px; }
+      body.sn-collapsed { --snw: 58px; }
+      body.has-sn { padding-left: var(--snw); }
+      body.has-sn #adminMenuWrap { display: none !important; }
+      #sideNav:not(.hidden) { display: flex; flex-direction: column; position: fixed; left: 0; top: 0; bottom: 0; width: var(--snw); z-index: 30; background: #fff; border-right: 1px solid #cbd5e1; overflow-x: hidden; overflow-y: auto; transition: width .15s; }
+    }
+    #sideNav .sn-top { display: flex; align-items: center; gap: .4rem; padding: .5rem .5rem .25rem; }
+    #sideNav .sn-burger { border: 0; background: none; font-size: 1.15rem; padding: .25rem .5rem; border-radius: .4rem; cursor: pointer; color: #0a3a60; }
+    #sideNav .sn-burger:hover { background: #f1f5f9; }
+    #sideNav .sn-brand { font-weight: 800; color: #0a3a60; letter-spacing: .02em; font-size: .95rem; white-space: nowrap; }
+    #sideNav .sn-search { margin: .25rem .5rem .5rem; display: flex; align-items: center; gap: .4rem; border: 1px solid #cbd5e1; border-radius: .5rem; background: #f8fafc; padding: .35rem .5rem; font-size: .75rem; color: #64748b; cursor: pointer; white-space: nowrap; overflow: hidden; }
+    #sideNav .sn-search:hover { border-color: #38bdf8; background: #f0f9ff; }
+    #sideNav .sn-search kbd { margin-left: auto; font-size: .65rem; background: #e2e8f0; border-radius: .25rem; padding: 0 .3rem; }
+    #sideNav h6 { margin: .75rem 0 .2rem; padding: 0 1rem; font-size: .62rem; letter-spacing: .09em; text-transform: uppercase; color: #64748b; font-weight: 700; white-space: nowrap; }
+    #sideNav .sn-item:not(.hidden) { display: flex; align-items: center; gap: .6rem; width: calc(100% - 1rem); margin: 0 .5rem; border: 0; background: none; text-align: left; padding: .45rem .55rem; border-radius: .5rem; font-size: .8rem; color: #1e293b; cursor: pointer; white-space: nowrap; position: relative; }
+    #sideNav .sn-item:hover { background: #f1f5f9; }
+    #sideNav .sn-item .ic { width: 1.35rem; text-align: center; flex: none; font-size: 1rem; }
+    #sideNav .sn-item .dot { margin-left: auto; width: .55rem; height: .55rem; border-radius: 50%; background: #d97706; }
+    #sideNav details { margin-top: auto; padding: .5rem 0 .75rem; border-top: 1px dashed #e2e8f0; }
+    #sideNav summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: .6rem; padding: .4rem 1.05rem; font-size: .75rem; color: #64748b; white-space: nowrap; }
+    #sideNav details .sn-item { color: #b91c1c; }
+    #sideNav details .sn-item:hover { background: #fef2f2; }
+    body.sn-collapsed #sideNav h6 { font-size: 0; height: 1px; background: #e2e8f0; margin: .6rem .7rem; padding: 0; }
+    body.sn-collapsed #sideNav .tx, body.sn-collapsed #sideNav .sn-brand, body.sn-collapsed #sideNav .sn-search .lbl, body.sn-collapsed #sideNav .sn-search kbd, body.sn-collapsed #sideNav summary .tx { display: none; }
+    body.sn-collapsed #sideNav .sn-item:not(.hidden) { justify-content: center; padding: .5rem 0; }
+    body.sn-collapsed #sideNav .sn-item .dot { position: absolute; top: .35rem; right: .55rem; margin: 0; }
+    body.sn-collapsed #sideNav .sn-search { justify-content: center; }
+    body.sn-collapsed #sideNav summary { justify-content: center; padding-left: 0; padding-right: 0; }
+    /* palette de recherche (Ctrl K) */
+    #cmdPal { position: fixed; inset: 0; z-index: 90; background: rgba(15,23,42,.45); display: none; align-items: flex-start; justify-content: center; padding-top: 12vh; }
+    #cmdPal.on { display: flex; }
+    #cmdPal .pal { width: min(620px, 92vw); background: #fff; border-radius: .9rem; box-shadow: 0 25px 60px rgba(0,0,0,.35); overflow: hidden; }
+    #cmdPal input { width: 100%; border: 0; border-bottom: 1px solid #e2e8f0; padding: .9rem 1.1rem; font-size: 1rem; outline: none; }
+    #cmdPal ul { list-style: none; margin: 0; padding: .4rem; max-height: 52vh; overflow: auto; }
+    #cmdPal li { display: flex; align-items: center; gap: .6rem; padding: .5rem .7rem; border-radius: .5rem; cursor: pointer; font-size: .85rem; }
+    #cmdPal li.sel, #cmdPal li:hover { background: #e0f2fe; }
+    #cmdPal li em { margin-left: auto; font-style: normal; font-size: .7rem; color: #64748b; white-space: nowrap; }
+    #cmdPal .foot { padding: .45rem .9rem; border-top: 1px solid #e2e8f0; font-size: .68rem; color: #64748b; }
+
+    /* Empêche la sélection intempestive lors de clics rapides */
+    .no-select {
+      user-select: none;
+      -webkit-user-select: none;
+    }
