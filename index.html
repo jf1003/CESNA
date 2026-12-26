@@ -892,7 +892,7 @@
       </div>
       <div class="p-4 space-y-3 text-xs text-slate-700">
         <div>
-          <p>Télécharge <strong>toutes les données</strong> (registres de toutes les années, cours, locaux, enseignants) dans un fichier <code>.json</code>.</p>
+          <p>Télécharge <strong>toutes les données</strong> (registres, cours, locaux, planning, horaires publiés et calendrier de toutes les années, enseignants) dans un fichier <code>.json</code>.</p>
           <p class="mt-1 text-slate-500">Dernière sauvegarde faite ici : <strong id="backupLast"></strong></p>
           <p class="mt-1 text-amber-700">⚠ Le fichier contient des données personnelles (étudiants, e-mails) : rangez-le dans un espace protégé.</p>
           <button id="backupGo" onclick="doBackup()" class="mt-2 px-4 py-1.5 text-xs font-bold bg-[#0a3a60] text-white hover:bg-blue-900 rounded shadow">💾 Télécharger la sauvegarde complète</button>
@@ -911,6 +911,18 @@
         </div>
         <div id="backupStatus" class="text-xs"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- Modifications simultanées : ce qui a été retenu quand deux personnes ont modifié la même donnée -->
+  <div id="mergeNotice" class="hidden fixed bottom-4 right-4 z-50 max-w-md bg-white border-2 border-amber-400 rounded-lg shadow-xl text-xs text-slate-800" role="status">
+    <div class="px-3 py-2 bg-amber-100 text-amber-900 font-bold flex items-center justify-between gap-3">
+      <span>⚠ Modifications simultanées</span>
+      <button onclick="closeMergeNotice()" class="font-bold hover:text-red-700" title="Fermer">✕</button>
+    </div>
+    <div class="px-3 py-2">
+      <p>Une autre personne a modifié ce registre en même temps que vous. Tout a été réuni, sauf ces points à vérifier :</p>
+      <ul id="mergeNoticeList" class="mt-1 list-disc pl-4 space-y-0.5 max-h-60 overflow-auto"></ul>
     </div>
   </div>
 
@@ -1915,86 +1927,364 @@
       };
     }
 
-    function scheduleRemoteSave(payload) {
-      if (!db || !currentCourseId) return;
-      const courseId = currentCourseId;
-      setSyncStatus('saving');
-      clearTimeout(remoteSaveTimer);
-      remoteSaveTimer = setTimeout(() => {
-        remoteSaveTimer = null;
-        pushRemote(courseId, payload);
-      }, 600);
+    // -------------------------------------------------------------
+    // ENREGISTREMENT EN LIGNE SANS ÉCRASEMENT
+    //  Avant d'écrire, on relit la version en ligne (transaction) et on réunit trois versions :
+    //   base   = dernière version en ligne connue de ce poste avant ses modifications
+    //   local  = le registre de ce poste          remote = le registre actuellement en ligne
+    //  Ce qui n'a changé que d'un côté est gardé tel quel ; si la même donnée a changé des deux côtés, une règle tranche et un avis le signale.
+    //  Tant que l'envoi n'est pas confirmé, la base reste aussi dans localStorage : le retour de hors ligne se fait donc sans perte.
+    // -------------------------------------------------------------
+    const BASE_PREFIX = "CESNA_BASE_V1_";
+    const BASE_REPLACE = "replace";          // ouverture d'un fichier .cesna : le contenu local remplace la version en ligne
+    const unsent = {};                       // { UE: {base, payload (JSON), seq, busy, retry} } : modifications pas encore confirmées en ligne
+    let online = {id: null, p: undefined};   // dernière version en ligne connue de l'UE ouverte (undefined : inconnue, null : pas de document)
+    let renderWaiting = false;
+
+    function baseKeyFor(courseId) { return BASE_PREFIX + courseId + YEAR_SUFFIX; }
+    function hasStoredBase(localKey) {       // localKey : clé de la copie locale d'un registre
+      try { return localStorage.getItem(BASE_PREFIX + localKey.slice(STORAGE_PREFIX.length)) !== null; } catch (e) { return true; }
+    }
+    function storeBase(courseId) {
+      try { localStorage.setItem(baseKeyFor(courseId), JSON.stringify(unsent[courseId].base)); } catch (e) { console.warn("Base de comparaison non conservée :", e); }
+    }
+    function dropUnsent(courseId) {
+      delete unsent[courseId];
+      try { localStorage.removeItem(baseKeyFor(courseId)); } catch (e) { /* ignoré */ }
+    }
+    function cloneData(v) { return JSON.parse(JSON.stringify(v)); }
+    function canon(v) {                      // comparaison indépendante de l'ordre des clés
+      if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
+      if (v && typeof v === 'object') return '{' + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+      return v === undefined ? 'null' : JSON.stringify(v);
+    }
+    function samePayload(a, b) { return canon(Object.assign({}, a, {savedAt: ''})) === canon(Object.assign({}, b, {savedAt: ''})); }
+
+    function markUnsent(courseId, payload) {
+      if (!db) return;
+      let u = unsent[courseId];
+      if (!u) {
+        u = unsent[courseId] = {base: online.id === courseId && online.p !== undefined ? online.p : {}, seq: 0};
+        storeBase(courseId);
+      }
+      u.payload = JSON.stringify(payload);
+      u.seq++;
+      u.retry = true;
+    }
+    // À l'ouverture d'une UE : retrouve les modifications jamais envoyées (page fermée hors ligne)
+    function restoreUnsent(courseId, raw) {
+      if (!db) return;
+      if (unsent[courseId]) return;
+      let base = null;
+      try { base = localStorage.getItem(baseKeyFor(courseId)); } catch (e) { /* ignoré */ }
+      if (base !== null) {
+        try { unsent[courseId] = {base: JSON.parse(base), payload: raw, seq: 1, retry: true}; return; } catch (e) { /* illisible : comme une copie sans base */ }
+      }
+      if (lastSavedAt && readSyncedMarks()[storageKeyFor(courseId)] === lastSavedAt) online = {id: courseId, p: JSON.parse(raw)};
+    }
+    function replaceOnline(courseId) {
+      if (!db) return;
+      unsent[courseId] = {base: BASE_REPLACE, payload: JSON.stringify(buildPayload()), seq: 1, retry: true};
+      storeBase(courseId);
+    }
+    // Copie locale d'une version qui vient d'être écrite en ligne par une autre fonction (ne remplace jamais un travail non envoyé)
+    function storeOnlineCopy(courseId, payload) {
+      if (unsent[courseId] || hasStoredBase(storageKeyFor(courseId))) return;
+      localStorage.setItem(storageKeyFor(courseId), JSON.stringify(payload));
+      markLocalSynced(courseId, payload.savedAt);
     }
 
-    function pushRemote(courseId, payload) {
-      if (!db || YEAR_RO) return;
-      return yc(REMOTE_COLLECTION).doc(courseId).set({
-        data: JSON.stringify(payload),
-        savedAt: payload.savedAt || "",
-        codeUE: (payload.adminMetadata && payload.adminMetadata.codeUE) || "",
-        courseTitle: payload.courseTitle || ""
-      }).then(() => {
-        markLocalSynced(courseId, payload.savedAt);
-        if (courseId === currentCourseId) setSyncStatus('ok');
-      }).catch(err => {
-        console.warn("Échec d'écriture Firestore :", err);
-        if (courseId === currentCourseId) setSyncStatus('error', err && err.code);
+    // Réunit les trois versions ; notes : liste (facultative) des points à signaler
+    function mergeRegistre(base, local, remote, notes) {
+      if (base === BASE_REPLACE) return cloneData(local);
+      notes = notes || [];
+      const known = !!(base && Object.keys(base).length);
+      const B = cloneData(base || {}), L = cloneData(local), R = cloneData(remote);
+      const LISTS = ['students', 'sessions'], MAPS = ['attendanceData', 'abandonedStudents', 'grades', 'aaGrades', 'studentNotes'];
+      [B, L, R].forEach(p => { LISTS.forEach(k => { p[k] = Array.isArray(p[k]) ? p[k] : []; }); MAPS.concat('adminMetadata').forEach(k => { p[k] = p[k] || {}; }); });
+      const eq = (a, b) => canon(a) === canon(b);
+      const byId = (list, id) => list.find(x => x.id === id);
+      const stName = id => { const s = byId(L.students, id) || byId(R.students, id) || byId(B.students, id); return s ? `${String(s.nom || '').toUpperCase()} ${s.prenom || ''}`.trim() : 'étudiant retiré'; };
+      const allSessions = () => L.sessions.concat(R.sessions, B.sessions);
+      const attLabel = key => { const se = allSessions().find(x => key.endsWith('_' + x.id)); return `${stName(se ? key.slice(0, -String(se.id).length - 1) : key)}, séance du ${se ? se.date : '?'}`; };
+      const show = v => v === undefined || v === null || v === '' ? 'vide' : typeof v === 'object' ? (v.status || JSON.stringify(v)) : String(v);
+      const kept = (label, win, lose) => notes.push(`${label} : « ${show(win)} » retenu, « ${show(lose)} » écarté`);
+
+      // Étudiant ou séance supprimé d'un côté alors que l'autre y encodait : il est conservé, avec ses données
+      const linked = (list, id) => (map, key) => map === 'attendanceData' ? (list === 'sessions' ? key.endsWith('_' + id) : key.startsWith(id + '_')) : list === 'students' && key === id;
+      const gone = [], restored = {};
+      [[L, R], [R, L]].forEach(([X, Y]) => LISTS.forEach(list => B[list].forEach(item => {
+        if (byId(X[list], item.id) || !byId(Y[list], item.id)) return;
+        const is = linked(list, item.id);
+        const touched = !eq(byId(Y[list], item.id), item) || MAPS.some(m => Object.keys(Object.assign({}, B[m], Y[m])).some(k => is(m, k) && !eq(B[m][k], Y[m][k])));
+        if (!touched) { gone.push(is); return; }
+        X[list].push(cloneData(item));
+        restored[list] = true;
+        MAPS.forEach(m => Object.keys(B[m]).forEach(k => { if (is(m, k) && X[m][k] === undefined) X[m][k] = cloneData(B[m][k]); }));
+        notes.push(list === 'sessions' ? `Séance du ${item.date} : supprimée d'un côté, modifiée de l'autre. Elle est conservée` : `${stName(item.id)} : supprimé d'un côté, modifié de l'autre. L'étudiant est conservé`);
+      })));
+
+      // Une valeur : changée d'un seul côté → ce côté ; des deux côtés → rule choisit
+      const one = (b, l, r, label, rule) => {
+        if (eq(l, r)) return r;
+        if (eq(l, b)) return r;
+        if (eq(r, b)) return l;
+        const win = rule ? rule(l, r) : l;
+        if (label) kept(label(), win, win === l ? r : l);
+        return win;
+      };
+      const present = (l, r) => l === undefined || l === null || l === '' ? r : l;   // effacé d'un côté, modifié de l'autre : la valeur est gardée
+      const keysOf = (...o) => [...new Set([].concat(...o.map(x => Object.keys(x || {}))))];
+      const fields = (b, l, r, label, rule) => {
+        const out = {};
+        keysOf(l, r).forEach(k => { const v = one((b || {})[k], (l || {})[k], (r || {})[k], label && (() => label(k)), rule); if (v !== undefined) out[k] = v; });
+        return out;
+      };
+      const out = Object.assign({}, R);
+
+      // Validation par le conseil des études posée par quelqu'un d'autre : les points validés ne changent plus
+      const locked = known && !!R.cdeValidation && !B.cdeValidation;
+      const ptsLabel = {p1: 'points session 1', c1: 'commentaire session 1', p2: 'points session 2', c2: 'commentaire session 2', n1: 'note session 1', n2: 'note session 2'};
+      const points = (map, label) => {
+        const res = {};
+        keysOf(L[map], R[map]).forEach(id => {
+          const b = B[map][id] || {}, l = L[map][id] || {}, r = R[map][id] || {}, rec = {};
+          keysOf(l, r).forEach(k => {
+            const lab = i => () => `${stName(id)}, ${i === undefined ? (ptsLabel[k] || k) : `AA ${i + 1} session ${k.slice(1)}`}`;
+            const pick = (x, y, z, la) => {
+              if (!locked) return one(x, y, z, la, present);
+              if (!eq(y, x) && !eq(y, z)) notes.push(`${la()} : votre encodage « ${show(y)} » n'est pas enregistré, le conseil des études avait déjà validé les points`);
+              return z;
+            };
+            if (Array.isArray(l[k]) || Array.isArray(r[k])) {
+              const x = b[k] || [], y = l[k] || [], z = r[k] || [];
+              const arr = Array.from({length: Math.max(y.length, z.length)}, (_, i) => { const v = pick(x[i], y[i], z[i], lab(i)); return v === undefined ? null : v; });
+              if (arr.some(Boolean)) rec[k] = arr;
+            } else { const v = pick(b[k], l[k], r[k], lab()); if (v !== undefined) rec[k] = v; }
+          });
+          if (Object.keys(rec).length) res[id] = rec;
+        });
+        return res;
+      };
+      out.aaGrades = points('aaGrades');
+      out.grades = points('grades');
+      out.cdeValidation = one(B.cdeValidation || null, L.cdeValidation || null, R.cdeValidation || null);
+      out.session2Date = locked ? (R.session2Date || '') : one(B.session2Date || '', L.session2Date || '', R.session2Date || '', () => 'Date de la 2ᵉ session', present);
+      if (known && L.cdeValidation && !B.cdeValidation && !R.cdeValidation && (!eq(out.aaGrades, L.aaGrades) || !eq(out.grades, L.grades)))
+        notes.push("Des points ont été modifiés par une autre personne pendant votre validation : contrôlez-les, puis téléchargez à nouveau l'« Affichage des points »");
+
+      // Pointages : un statut réservé à l'administration l'emporte ; sinon le plus récent
+      const when = x => (x && (x.at || x.validatedAt)) || '';
+      out.attendanceData = fields(B.attendanceData, L.attendanceData, R.attendanceData, attLabel, (l, r) => {
+        if (!l || !r) return l || r;
+        const al = isAdminStatus(l.status), ar = isAdminStatus(r.status);
+        if (al !== ar) return al ? l : r;
+        return when(r) > when(l) ? r : l;
       });
+      // même statut encodé des deux côtés : rien à signaler
+      for (let i = notes.length - 1; i >= 0; i--) { const m = notes[i].match(/ : « (.*) » retenu, « (.*) » écarté$/); if (m && m[1] === m[2]) notes.splice(i, 1); }
+      out.abandonedStudents = fields(B.abandonedStudents, L.abandonedStudents, R.abandonedStudents);
+      out.studentNotes = fields(B.studentNotes, L.studentNotes, R.studentNotes, id => `Remarque pour ${stName(id)}`, present);
+      const metaLabel = known ? k => `Données du cours (${k})` : null;
+      const pickMeta = known ? null : (l, r) => present(r, l);   // sans base connue, la version en ligne fait foi pour les données du cours
+      out.adminMetadata = fields(B.adminMetadata, L.adminMetadata, R.adminMetadata, metaLabel, pickMeta);
+      out.courseTitle = one(B.courseTitle || '', L.courseTitle || '', R.courseTitle || '', known ? () => 'Intitulé du cours' : null, pickMeta);
+
+      LISTS.forEach(list => {
+        const ids = p => p[list].map(x => x.id);
+        const common = ids(B).filter(id => byId(L[list], id));
+        const lead = known && !eq(ids(L).filter(id => common.includes(id)), common) ? L : R, other = lead === L ? R : L;
+        const res = [];
+        let added = !!restored[list];
+        ids(lead).concat(ids(other).filter(id => !byId(lead[list], id))).forEach(id => {
+          const b = byId(B[list], id), l = byId(L[list], id), r = byId(R[list], id);
+          if (b && (!l || !r)) return;                       // supprimé d'un côté, intact de l'autre
+          if (!byId(lead[list], id)) added = true;
+          res.push(l && r ? fields(b || {}, l, r, k => `${list === 'sessions' ? 'Séance du ' + (r.date || '?') : stName(id)} (${k})`) : (l || r));
+        });
+        if (added && list === 'sessions') res.sort((x, y) => sessionSortKey(x) - sessionSortKey(y));
+        if (added && list === 'students') res.sort((x, y) => String(x.nom || '').localeCompare(String(y.nom || ''), 'fr', {sensitivity: 'base'}) || String(x.prenom || '').localeCompare(String(y.prenom || ''), 'fr', {sensitivity: 'base'}));
+        out[list] = res;
+      });
+      gone.forEach(is => MAPS.forEach(m => Object.keys(out[m]).forEach(k => { if (is(m, k)) delete out[m][k]; })));
+      return out;
     }
+
+    function showMergeNotice(notes) {
+      const ul = document.getElementById('mergeNoticeList');
+      if (!ul || !notes.length) return;
+      const have = new Set([...ul.children].map(li => li.textContent));
+      notes.forEach(n => { if (!have.has(n)) { have.add(n); const li = document.createElement('li'); li.textContent = n; ul.appendChild(li); } });
+      document.getElementById('mergeNotice').classList.remove('hidden');
+    }
+    function closeMergeNotice() {
+      document.getElementById('mergeNoticeList').textContent = '';
+      document.getElementById('mergeNotice').classList.add('hidden');
+    }
+
+    // Place un registre reçu dans la page ; l'affichage attend la fin de la frappe si un champ des points est en cours d'édition
+    function applyRegistre(p) {
+      p = cloneData(p);
+      courseTitle = p.courseTitle || "";
+      adminMetadata = Object.assign(blankAdminMetadata(), p.adminMetadata || {});
+      students = p.students || [];
+      sessions = p.sessions || [];
+      attendanceData = p.attendanceData || {};
+      abandonedStudents = p.abandonedStudents || {};
+      grades = p.grades || {};
+      aaGrades = p.aaGrades || {};
+      cdeValidation = p.cdeValidation || null;
+      studentNotes = p.studentNotes || {};
+      session2Date = p.session2Date || '';
+      applyCurrentCourseToMetadata();
+      const a = document.activeElement, title = document.getElementById('courseTitleInput');
+      if (a !== title) title.value = courseTitle;
+      const panel = document.getElementById('courseDataPanel');
+      if (!panel || !panel.contains(a)) syncMetadataInputs();
+      const typing = a && a.matches && a.matches('#viewPoints input, #viewPoints textarea');
+      if (!typing) { renderTable(); return; }
+      if (renderWaiting) return;
+      renderWaiting = true;
+      a.addEventListener('blur', () => setTimeout(() => { renderWaiting = false; renderTable(); }, 150), {once: true});
+    }
+
+    function parseRemote(snap) {
+      const x = snap.data();
+      return typeof x.data === 'string' ? JSON.parse(x.data) : x.data;
+    }
+    function storeLocalJson(courseId, json) {
+      try { localStorage.setItem(storageKeyFor(courseId), json); } catch (e) { console.warn("Échec d'écriture localStorage:", e); }
+    }
+
+    function scheduleRemoteSave() {
+      if (!db || !currentCourseId) return;
+      setSyncStatus('saving');
+      clearTimeout(remoteSaveTimer);
+      remoteSaveTimer = setTimeout(() => { remoteSaveTimer = null; syncUnsent(); }, 600);
+    }
+    // Envoie toutes les UE modifiées sur ce poste (aussi celles quittées pendant une coupure)
+    function syncUnsent(retryOnly) {
+      return Promise.all(Object.keys(unsent).filter(id => !retryOnly || (unsent[id].retry && !unsent[id].busy)).map(syncCourse));
+    }
+
+    async function syncCourse(courseId) {
+      const u = unsent[courseId];
+      if (!db || YEAR_RO || !u) return;
+      if (u.busy) { await u.busy; return unsent[courseId] === u && u.retry ? syncCourse(courseId) : undefined; }
+      let release;
+      u.busy = new Promise(res => { release = res; });
+      const open = () => courseId === currentCourseId;
+      try {
+        if (open()) setSyncStatus('saving');
+        const sent = JSON.parse(u.payload), base = u.base, ref = yc(REMOTE_COLLECTION).doc(courseId);
+        let result = null, notes = [];
+        await db.runTransaction(async tx => {
+          const snap = await tx.get(ref);
+          notes = [];
+          const remote = snap.exists ? parseRemote(snap) : null;
+          result = remote ? mergeRegistre(base, sent, remote, notes) : cloneData(sent);
+          if (remote && samePayload(result, remote)) { result = remote; return; }   // déjà en ligne : rien à écrire
+          result.savedAt = new Date().toISOString();
+          tx.set(ref, {data: JSON.stringify(result), savedAt: result.savedAt,
+            codeUE: (result.adminMetadata && result.adminMetadata.codeUE) || "", courseTitle: result.courseTitle || ""});
+        });
+        if (unsent[courseId] !== u) return;   // remplacé entre-temps (ouverture d'un fichier)
+        // Pendant l'envoi, l'utilisateur a pu continuer à encoder : ses nouvelles modifications sont remises par-dessus
+        const cur = open() ? cloneData(buildPayload()) : JSON.parse(u.payload);
+        const final = mergeRegistre(sent, cur, result, notes);
+        const done = samePayload(final, result);
+        final.savedAt = result.savedAt;
+        const json = JSON.stringify(final);
+        if (open()) {
+          online = {id: courseId, p: result};
+          lastSavedAt = result.savedAt;
+          if (!samePayload(final, cur)) applyRegistre(final);
+        }
+        storeLocalJson(courseId, json);
+        if (done) {
+          dropUnsent(courseId);
+          markLocalSynced(courseId, result.savedAt);
+          if (open()) setSyncStatus('ok');
+        } else {
+          u.base = result; u.payload = json; u.retry = true;
+          storeBase(courseId);
+          if (!remoteSaveTimer) scheduleRemoteSave();
+        }
+        if (open()) showMergeNotice(notes);
+      } catch (err) {
+        console.warn("Échec d'écriture Firestore :", err);
+        // réseau : nouvel essai automatique ; refus (droits, taille…) : seulement à la prochaine modification
+        u.retry = !(err && ['permission-denied', 'invalid-argument', 'unauthenticated', 'read-only-year'].includes(err.code));
+        if (open()) setSyncStatus('error', err && err.code);
+      } finally {
+        u.busy = null;
+        release();
+      }
+    }
+    setInterval(() => { if (!remoteSaveTimer) syncUnsent(true); }, 10000);
+    window.addEventListener('online', () => syncUnsent(true));
 
     function stopRemoteSync() {
       if (remoteUnsub) { remoteUnsub(); remoteUnsub = null; }
       remoteCourseId = null;
     }
 
-    // Écoute le document du cours : récupère la version en ligne si elle est plus récente
+    // Écoute le document du cours : affiche la version en ligne, en y remettant les modifications locales pas encore envoyées
     function startRemoteSync(courseId) {
       if (!db) return;
       if (remoteCourseId === courseId && remoteUnsub) return;
       stopRemoteSync();
       remoteCourseId = courseId;
-      remoteUnsub = yc(REMOTE_COLLECTION).doc(courseId).onSnapshot(snap => {
+      remoteUnsub = yc(REMOTE_COLLECTION).doc(courseId).onSnapshot({includeMetadataChanges: true}, snap => {
         if (courseId !== currentCourseId) return;
-        if (snap.metadata.hasPendingWrites) return;   // notre propre écriture en cours
-        if (remoteSaveTimer) return;                  // une sauvegarde locale va partir
+        if (snap.metadata.hasPendingWrites) return;
+        if (snap.metadata.fromCache) { setSyncStatus('error', 'unavailable'); return; }   // pas de version sûre du serveur : on attend la connexion
+        flushGradeSave();   // points ou remarque en cours de frappe : comptés comme modification locale
 
         if (!snap.exists) {
           // Premier usage de cette UE en ligne : on envoie ce qu'on a en local
-          pushRemote(courseId, Object.assign(buildPayload(), {savedAt: lastSavedAt || new Date().toISOString()}));
+          online = {id: courseId, p: null};
+          if (YEAR_RO) return;
+          if (!unsent[courseId]) { const p = buildPayload(); if (lastSavedAt) p.savedAt = lastSavedAt; markUnsent(courseId, p); }
+          scheduleRemoteSave();
           return;
         }
 
         let remote;
-        try { remote = JSON.parse(snap.data().data); } catch (e) { return; }
+        try { remote = parseRemote(snap); } catch (e) { return; }
+        if (!remote) return;
         const remoteTs = remote.savedAt || "";
+        const wasKnown = online.id === courseId && online.p !== undefined;
 
-        if (!snap.metadata.fromCache) markLocalSynced(courseId, remoteTs);   // cette version existe bien en ligne
-        if (remoteTs === lastSavedAt) { setSyncStatus('ok'); return; }   // déjà à jour
-        if (lastSavedAt && lastSavedAt > remoteTs) {
-          // La version locale est plus récente (ex : modifs faites hors ligne)
-          pushRemote(courseId, Object.assign(buildPayload(), {savedAt: lastSavedAt}));
+        // Copie locale plus récente laissée par une ancienne version de l'application : réunie avec la version en ligne
+        if (!unsent[courseId] && !wasKnown && !YEAR_RO && lastSavedAt && lastSavedAt > remoteTs) markUnsent(courseId, buildPayload());
+        online = {id: courseId, p: remote};
+        const u = unsent[courseId];
+
+        if (!u) {
+          markLocalSynced(courseId, remoteTs);
+          if (wasKnown && remoteTs === lastSavedAt) { setSyncStatus('ok'); return; }   // déjà à jour
+          lastSavedAt = remoteTs;
+          storeLocalJson(courseId, JSON.stringify(remote));
+          applyRegistre(remote);
+          setSyncStatus('ok');
           return;
         }
 
-        // La version en ligne est plus récente : on l'applique
-        courseTitle = remote.courseTitle || "";
-        adminMetadata = Object.assign(blankAdminMetadata(), remote.adminMetadata || {});
-        students = remote.students || [];
-        sessions = remote.sessions || [];
-        attendanceData = remote.attendanceData || {};
-        abandonedStudents = remote.abandonedStudents || {};
-        grades = remote.grades || {};
-        aaGrades = remote.aaGrades || {};
-        cdeValidation = remote.cdeValidation || null;
-        studentNotes = remote.studentNotes || {};
-        session2Date = remote.session2Date || '';
-        lastSavedAt = remoteTs;
-        applyCurrentCourseToMetadata();
-        try { localStorage.setItem(storageKeyFor(courseId), JSON.stringify(remote)); } catch (e) {}
-        document.getElementById('courseTitleInput').value = courseTitle;
-        syncMetadataInputs();
-        renderTable();
-        setSyncStatus('ok');
+        const notes = [], cur = cloneData(buildPayload());
+        const merged = mergeRegistre(u.base, cur, remote, notes);
+        merged.savedAt = new Date().toISOString();
+        lastSavedAt = merged.savedAt;
+        if (u.base !== BASE_REPLACE) u.base = remote;
+        u.payload = JSON.stringify(merged);
+        u.seq++;
+        storeBase(courseId);
+        storeLocalJson(courseId, u.payload);
+        if (!samePayload(merged, cur)) applyRegistre(merged);
+        showMergeNotice(notes);
+        if (YEAR_RO) { setSyncStatus('error', 'read-only-year'); return; }
+        u.retry = true;
+        scheduleRemoteSave();
       }, err => {
         console.warn("Erreur d'écoute Firestore :", err);
         setSyncStatus('error', err && err.code);
@@ -2038,6 +2328,7 @@
       const m = readSyncedMarks();
       localRegistreKeys().forEach(k => {
         const at = localSavedAt(k);
+        if (hasStoredBase(k)) return;   // modifications pas encore envoyées
         if (at && m[k] === at) { try { localStorage.removeItem(k); delete m[k]; } catch (e) { /* ignoré */ } }
       });
       try { localStorage.setItem(SYNCED_KEY, JSON.stringify(m)); } catch (e) { /* ignoré */ }
@@ -2058,6 +2349,7 @@
         try {
           const rest = k.slice(STORAGE_PREFIX.length);
           const y = rest.match(/^(.*)__(20\d{2}-20\d{2})$/);
+          if (hasStoredBase(k)) return;   // modifications pas encore envoyées : copie conservée
           const before = localSavedAt(k);
           const online = await onlineSavedAt(y ? y[2] : LEGACY_YEAR, y ? y[1] : rest);
           if (before && online && online >= before && localSavedAt(k) === before) localStorage.removeItem(k);
@@ -2194,7 +2486,7 @@
       try { flushGradeSave(); } catch (e) { /* ignoré */ }
       if (remoteSaveTimer && currentCourseId) {   // ce qui est en attente est envoyé AVANT de passer en lecture seule
         clearTimeout(remoteSaveTimer); remoteSaveTimer = null;
-        try { await pushRemote(currentCourseId, buildPayload()); } catch (e) { /* ignoré */ }
+        try { await withTimeout(syncUnsent(), 6000); } catch (e) { /* ignoré */ }
       }
       viewAs = {real: sessionUser, prevRO: YEAR_RO, email};
       sessionUser = {email: t.email, nom: t.nom || '', prenom: t.prenom || '', role: 'teacher', actif: t.actif !== false,
@@ -2514,10 +2806,10 @@
     async function logout() {
       try { flushGradeSave(); } catch (e) { /* ignoré */ }
       // une sauvegarde en ligne en attente est envoyée avant de couper la session
-      if (remoteSaveTimer && currentCourseId) {
+      if (Object.keys(unsent).length) {
         clearTimeout(remoteSaveTimer);
         remoteSaveTimer = null;
-        try { await withTimeout(pushRemote(currentCourseId, buildPayload()), 6000); } catch (e) { /* ignoré */ }
+        try { await withTimeout(syncUnsent(), 6000); } catch (e) { /* ignoré */ }
       }
       stopRemoteSync();
       try { await purgeLocalCopiesOnLogout(); } catch (e) { /* ignoré : les copies sont conservées */ }
@@ -3312,13 +3604,15 @@
       } catch (e) {
         console.warn("Échec d'écriture localStorage:", e);
       }
-      scheduleRemoteSave(payload);
+      markUnsent(currentCourseId, payload);
+      scheduleRemoteSave();
     }
 
     function loadFromStorage() {
       if (!currentCourseId) return false;
+      online = {id: currentCourseId, p: undefined};
       try {
-        const raw = localStorage.getItem(storageKeyFor(currentCourseId));
+        const raw = localStorage.getItem(storageKeyFor(currentCourseId)) || (unsent[currentCourseId] ? unsent[currentCourseId].payload : null);
         if (raw) {
           const parsed = JSON.parse(raw);
           courseTitle = parsed.courseTitle || "";
@@ -3334,6 +3628,7 @@
           studentNotes = parsed.studentNotes || {};
           session2Date = parsed.session2Date || '';
           lastSavedAt = parsed.savedAt || "";
+          restoreUnsent(currentCourseId, raw);
           return true;
         }
       } catch (e) {
@@ -3454,6 +3749,7 @@
           cdeValidation = parsed.cdeValidation || null;
           studentNotes = parsed.studentNotes || {};
           session2Date = parsed.session2Date || '';
+          replaceOnline(currentCourseId);   // ouverture d'un fichier : son contenu remplace le registre en ligne
 
           document.getElementById('courseTitleInput').value = courseTitle;
           syncMetadataInputs();
@@ -6134,7 +6430,7 @@
               if (typeof db.runTransaction === 'function') await db.runTransaction(async tx => { tx.set(ref, work(await tx.get(ref))); });
               else ref.set(work(await ref.get()));
             } else { final = (await payloadOfCourse(c.id)) || base(); final.sessions = final.sessions || []; addTo(final); }
-            try { localStorage.setItem(storageKeyFor(c.id), JSON.stringify(final)); } catch (e) { /* ignoré */ }
+            try { storeOnlineCopy(c.id, final); } catch (e) { /* ignoré */ }
           }
           // locaux : local par défaut de l'UE (s'il n'y en a pas) + exceptions par séance
           const rooms = added.concat(updated).filter(a => a.roomId && locaux.some(r => r.id === a.roomId));
@@ -8669,7 +8965,7 @@
       try {
         const raw = localStorage.getItem(storageKeyFor(courseId));
         const lp = payload || (raw ? apply(JSON.parse(raw)) : null);
-        if (lp) localStorage.setItem(storageKeyFor(courseId), JSON.stringify(lp));
+        if (payload) storeOnlineCopy(courseId, lp); else if (lp && !db) localStorage.setItem(storageKeyFor(courseId), JSON.stringify(lp));
       } catch (e) { /* ignoré */ }
       ficheCache = {at: 0, payloads: null, online: false};
     }
@@ -8981,7 +9277,7 @@
           const raw = localStorage.getItem(key);
           final = mutate(raw ? JSON.parse(raw) : fresh());
         }
-        if (final) localStorage.setItem(key, JSON.stringify(final));
+        if (final) storeOnlineCopy(courseId, final);
       } catch (e) { /* ignoré */ }
       return result;
     }
@@ -9080,7 +9376,7 @@
       try {
         const key = storageKeyFor(courseId);
         if (!db) { const raw = localStorage.getItem(key); final = raw ? mutate(JSON.parse(raw)) : null; }
-        if (final) localStorage.setItem(key, JSON.stringify(final));
+        if (final) storeOnlineCopy(courseId, final);
       } catch (e) { /* ignoré */ }
       return res;
     }
@@ -9837,7 +10133,8 @@
     // -------------------------------------------------------------
     const BACKUP_FORMAT = "cesna-backup-v1";
     const BACKUP_LAST_KEY = "CESNA_LAST_BACKUP";
-    const BACKUP_ROOTS = ["annuaire", "enseignants", "catalogue_ue", "cours", "meta", "locaux", "registres", "annees"];
+    const BACKUP_ROOTS = ["annuaire", "enseignants", "catalogue_ue", "cours", "meta", "locaux", "registres", "planning", "horaires", "calendrier", "annees"];
+    const BACKUP_PLAN = ["planning", "horaires", "calendrier"];   // absents des sauvegardes faites avant cette version
     let backupLoaded = null;   // fichier chargé pour la restauration
 
     function colRefAt(path) {
@@ -9876,27 +10173,50 @@
     }
 
     // Lit toutes les collections (racine + années) : { "registres": {id: données}, "annees/2027-2028/registres": {...}, ... }
+    //  - lecture sur le serveur uniquement : hors ligne, on s'arrête au lieu de produire un fichier vide ou partiel
+    //  - refused : collections refusées par les règles Firestore (planning, horaires, calendrier) : signalées, jamais passées sous silence
     async function readAllCollections() {
       const paths = BACKUP_ROOTS.slice();
-      try {
-        const cs = await db.collection(YEARS_COLLECTION).doc('_config').get();
-        const ys = cs.exists ? Object.keys((cs.data() || {}).years || {}) : [];
-        ys.forEach(y => ['registres', 'catalogue_ue', 'locaux'].forEach(n => paths.push(`${YEARS_COLLECTION}/${y}/${n}`)));
-      } catch (e) { /* années non configurées */ }
-      const out = {};
+      const cs = await db.collection(YEARS_COLLECTION).doc('_config').get({source: 'server'});
+      const ys = cs.exists ? Object.keys((cs.data() || {}).years || {}) : [];
+      ys.forEach(y => YEAR_SUBCOLLECTIONS.forEach(n => paths.push(`${YEARS_COLLECTION}/${y}/${n}`)));
+      const out = {}, refused = [];
       let n = 0;
       for (const path of paths) {
         try {
-          const snap = await colRefAt(path).get();
+          const snap = await colRefAt(path).get({source: 'server'});
           const docs = {};
           snap.forEach(d => { docs[d.id] = bkSer(d.data()); n++; });
           if (Object.keys(docs).length) out[path] = docs;
         } catch (e) {
           console.warn("Sauvegarde : lecture impossible de " + path, e);
-          if (e && e.code === 'permission-denied' && path !== 'cours' && path !== 'meta') throw e;
+          if (!e || e.code !== 'permission-denied') throw e;
+          if (path === 'cours' || path === 'meta') continue;   // anciennes collections, absentes des règles
+          if (!BACKUP_PLAN.includes(path.split('/').pop())) throw e;
+          refused.push(path);
         }
       }
-      return {collections: out, total: n};
+      return {collections: out, total: n, refused};
+    }
+    function bkErr(e) {
+      const c = e && e.code;
+      return c === 'permission-denied' ? "accès refusé par les règles Firestore." : c === 'unavailable' ? "pas de connexion à Firebase. Vérifiez internet puis recommencez." : (e && e.message) || e;
+    }
+    // Deux documents identiques ? (pour un registre, l'heure d'enregistrement ne compte pas)
+    function bkIsReg(path) { return path.split('/').pop() === REMOTE_COLLECTION; }
+    function bkSame(path, a, b) {
+      if (JSON.stringify(a) === JSON.stringify(b)) return true;
+      if (!bkIsReg(path)) return false;
+      const core = x => { const p = typeof x.data === 'string' ? JSON.parse(x.data) : Object.assign({}, x.data); delete p.savedAt; return JSON.stringify([p, x.codeUE, x.courseTitle]); };
+      try { return core(a) === core(b); } catch (e) { return false; }
+    }
+    // Registre qui en remplace un autre : daté de maintenant, sinon un poste gardant une copie plus récente la renverrait et annulerait la restauration
+    function bkStampReg(x, at) {
+      try {
+        const str = typeof x.data === 'string', p = str ? JSON.parse(x.data) : Object.assign({}, x.data);
+        p.savedAt = at;
+        return Object.assign({}, x, {data: str ? JSON.stringify(p) : p, savedAt: at});
+      } catch (e) { return x; }
     }
 
     function refreshBackupInfo() {
@@ -9943,10 +10263,10 @@
     }
 
     async function makeBackup(prefix) {
-      const {collections, total} = await readAllCollections();
-      const file = {format: BACKUP_FORMAT, createdAt: new Date().toISOString(), year: YEAR, total, collections};
-      downloadJson(file, backupFileName(prefix));
-      return total;
+      const {collections, total, refused} = await readAllCollections();
+      const file = {format: BACKUP_FORMAT, createdAt: new Date().toISOString(), year: YEAR, total, roots: BACKUP_ROOTS, refused, collections};
+      downloadJson(file, backupFileName((prefix || 'CESNA_sauvegarde') + (refused.length ? '_INCOMPLETE' : '')));
+      return {total, refused};
     }
 
     async function doBackup() {
@@ -9956,13 +10276,17 @@
       btn.disabled = true;
       bkSay("Lecture de toutes les données…");
       try {
-        const total = await makeBackup();
+        const {total, refused} = await makeBackup();
+        if (refused.length) {   // la date de dernière sauvegarde n'est pas mise à jour : le rappel reste affiché
+          bkSay(`⚠ Sauvegarde INCOMPLÈTE téléchargée (${total} documents). Firestore a refusé la lecture de : ${refused.join(', ')}. Publiez les règles Firestore à jour, puis recommencez.`, 'text-red-700 font-semibold');
+          return;
+        }
         try { localStorage.setItem(BACKUP_LAST_KEY, new Date().toISOString()); } catch (e) { /* ignoré */ }
         refreshBackupInfo();
         bkSay(`✅ Sauvegarde téléchargée (${total} documents). Rangez le fichier dans un endroit sûr (OneDrive du CESNA).`, 'text-emerald-700 font-semibold');
       } catch (e) {
         console.warn("Sauvegarde impossible :", e);
-        bkSay("Sauvegarde impossible : " + (e && e.code === 'permission-denied' ? "accès refusé par les règles Firestore." : (e && e.message) || e), 'text-red-700 font-semibold');
+        bkSay("Sauvegarde impossible : " + bkErr(e), 'text-red-700 font-semibold');
       } finally { btn.disabled = false; }
     }
 
@@ -9986,19 +10310,21 @@
             let m = 0, d = 0, s = 0;
             Object.keys(docs).forEach(id => {
               if (!(id in now)) m++;
-              else if (JSON.stringify(now[id]) !== JSON.stringify(docs[id])) d++;
+              else if (!bkSame(path, now[id], docs[id])) d++;
               else s++;
             });
             missing += m; differ += d; same += s;
             rows.push(`<tr class="border-b border-slate-200"><td class="px-2 py-1 font-mono">${escapeHtml(path)}</td><td class="px-2 py-1 text-right">${m}</td><td class="px-2 py-1 text-right">${d}</td><td class="px-2 py-1 text-right text-slate-400">${s}</td></tr>`);
           });
           backupLoaded = {file: j, missing, differ};
-          document.getElementById('backupPreview').innerHTML = `<div class="mb-1">Sauvegarde du <strong>${new Date(j.createdAt).toLocaleString('fr-BE')}</strong> · ${j.total} documents</div>
+          const lacks = !Array.isArray(j.roots) ? BACKUP_PLAN : (j.refused || []);
+          const warn = lacks.length ? `<div class="mb-1 text-amber-700 font-semibold">⚠ Ce fichier ne contient pas : ${escapeHtml(lacks.join(', '))}. Ces données ne seront pas restaurées.</div>` : '';
+          document.getElementById('backupPreview').innerHTML = `<div class="mb-1">Sauvegarde du <strong>${new Date(j.createdAt).toLocaleString('fr-BE')}</strong> · ${j.total} documents</div>${warn}
             <table class="w-full text-[11px] border border-slate-200"><thead class="bg-slate-100"><tr><th class="px-2 py-1 text-left">Collection</th><th class="px-2 py-1 text-right">Absents</th><th class="px-2 py-1 text-right">Différents</th><th class="px-2 py-1 text-right">Identiques</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
           document.getElementById('backupRestoreBox').classList.remove('hidden');
           bkSay('');
         } catch (e) {
-          bkSay("Fichier illisible : " + (e && e.message ? e.message : e), 'text-red-700 font-semibold');
+          bkSay(e && e.code ? "Comparaison impossible : " + bkErr(e) : "Fichier illisible : " + (e && e.message ? e.message : e), 'text-red-700 font-semibold');
         }
       };
       rd.readAsText(f);
@@ -10016,31 +10342,40 @@
       if (!confirm(msg)) return;
       const btn = document.getElementById('backupRestoreGo');
       btn.disabled = true;
+      let done = 0;
       try {
-        const cur = (await readAllCollections()).collections;
+        const live = await readAllCollections(), cur = live.collections;
+        const blocked = live.refused.filter(p => file.collections[p]);
+        if (blocked.length) throw new Error(`Firestore refuse l'accès à ${blocked.join(', ')}. Publiez les règles à jour, puis recommencez. Rien n'a été modifié.`);
         if (replace) { bkSay("Sauvegarde de l'état actuel…"); await makeBackup('CESNA_avant_restauration'); }
-        const ops = [];
+        const ops = [], at = new Date().toISOString();
         Object.keys(file.collections).forEach(path => {
           const now = cur[path] || {};
           Object.keys(file.collections[path]).forEach(id => {
             const absent = !(id in now);
-            const diff = !absent && JSON.stringify(now[id]) !== JSON.stringify(file.collections[path][id]);
-            if (absent || (replace && diff)) ops.push([path, id, file.collections[path][id]]);
+            const data = file.collections[path][id];
+            const diff = !absent && !bkSame(path, now[id], data);
+            if (absent || (replace && diff)) ops.push([path, id, diff && bkIsReg(path) ? bkStampReg(data, at) : data]);
           });
         });
-        for (let i = 0; i < ops.length; i += 400) {
-          bkSay(`Restauration… ${Math.min(i + 400, ops.length)} / ${ops.length}`);
-          const batch = db.batch();
-          ops.slice(i, i + 400).forEach(([path, id, data]) => batch.set(colRefAt(path).doc(id), bkDeser(data)));
-          await batch.commit();
+        // lots limités en nombre ET en taille (Firestore refuse un envoi de plus de 10 Mo)
+        let batch = db.batch(), count = 0, size = 0;
+        for (const [path, id, data] of ops) {
+          const len = new Blob([JSON.stringify(data)]).size;
+          if (count && (count >= 400 || size + len > 6000000)) { await batch.commit(); bkSay(`Restauration… ${done} / ${ops.length}`); batch = db.batch(); count = 0; size = 0; }
+          batch.set(colRefAt(path).doc(id), bkDeser(data));
+          count++; size += len; done++;
         }
-        bkSay(`✅ ${ops.length} document(s) restauré(s). Rechargez la page pour voir les données.`, 'text-emerald-700 font-semibold');
+        if (count) await batch.commit();
+        bkSay(`✅ ${ops.length} document(s) restauré(s).`, 'text-emerald-700 font-semibold');
         backupLoaded = null;
         document.getElementById('backupRestoreBox').classList.add('hidden');
+        alert(`${ops.length} document(s) restauré(s). La page va se recharger pour afficher les données.`);
+        location.reload();
         ficheCache = {at: 0, payloads: null, online: false};
       } catch (e) {
         console.warn("Restauration impossible :", e);
-        bkSay("Restauration interrompue : " + (e && e.message ? e.message : e), 'text-red-700 font-semibold');
+        bkSay("Restauration interrompue : " + bkErr(e) + (done ? " Une partie a pu être écrite : rechargez le fichier et relancez, seuls les documents manquants ou différents seront repris." : ''), 'text-red-700 font-semibold');
       } finally { btn.disabled = false; }
     }
 
